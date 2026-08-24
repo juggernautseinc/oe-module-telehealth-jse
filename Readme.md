@@ -151,10 +151,12 @@ Components:
 5. Allow the browser popup if prompted. Stripe Checkout opens in a **new window**.
 6. Complete payment method setup in Stripe (not charged until trial ends unless
    canceled per Stripe rules).
-7. Optional: Stripe may redirect that new window to
-   `public/license_success.php` or `public/license_cancel.php`.
-8. Return to Telehealth Settings (original window/iframe) and click
-   **Refresh status**.
+7. Stripe redirects the new window to a **standalone success page**
+   (`public/license_success.php`). That page does **not** log you back into
+   OpenEMR and does not deep-link into Module Manager (session cookies often are
+   missing after Checkout).
+8. Return to Telehealth Settings in the **original** OpenEMR window/iframe and
+   click **Refresh status**.
 9. When status is `trialing` or `active`, meetings unlock. Settings remain editable
    even when meetings are locked (soft paywall).
 
@@ -168,8 +170,8 @@ Use it to update the card or cancel. Then **Refresh status** again.
 | Gear config | `moduleConfig.php` → iframe `public/settings.php` | Primary Module Manager entry |
 | Settings menu | Modules → 8x8 Telehealth Settings | Same UI without outer iframe |
 | Paywall card | Top of settings Twig | Status, trial countdown, start trial, refresh, billing |
-| Success return | `public/license_success.php` | Post-Checkout landing; best-effort status sync |
-| Cancel return | `public/license_cancel.php` | Checkout canceled landing |
+| Success return | `public/license_success.php` | Standalone success page (no OpenEMR session required) |
+| Cancel return | `public/license_cancel.php` | Standalone cancel page (no OpenEMR session required) |
 
 ### License status meanings
 
@@ -331,9 +333,13 @@ Notes:
   URLs must be absolute. Ensure you are on a build of `public/settings.php` that
   prefixes scheme + host (not webroot-only paths). Access OpenEMR via a real host
   header (for example `http://localhost:8300`), not a mis-set reverse proxy host.
+- **Success page HTTP 400 after Checkout:** fixed by making
+  `license_success.php` / `license_cancel.php` standalone (no `globals.php`).
+  Reload the return URL if an old build is still mounted.
 - **Status stuck on `checkout_pending`:** complete Stripe Checkout in the new
   window, confirm MHDC webhook received subscription events, then click
-  **Refresh status** in the original settings window.
+  **Refresh status** in the original settings window. Do not expect the success
+  tab to reopen OpenEMR automatically.
 - **401 from MHDC:** `OE_TELEHEALTH_MHDC_API_KEY` / `config/mhdc.local.php` must
   match MHDC `TELEHEALTH_API_KEY`.
 - **Meetings locked after payment:** wait for webhook, refresh status, confirm
