@@ -35,7 +35,16 @@ $errorMessage = '';
 $successMessage = '';
 
 $webroot = (string) OEGlobalsBag::getInstance()->get('webroot');
-$modulePublic = $webroot . '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/public';
+$modulePublicPath = $webroot . '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/public';
+
+// Stripe Checkout requires absolute https/http return URLs (not webroot-relative paths).
+$httpsOn = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+    || ((string) ($_SERVER['SERVER_PORT'] ?? '') === '443')
+    || (strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https');
+$scheme = $httpsOn ? 'https' : 'http';
+$host = (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
+$baseUrl = $scheme . '://' . $host;
+$modulePublic = $baseUrl . $modulePublicPath;
 $successUrl = $modulePublic . '/license_success.php';
 $cancelUrl = $modulePublic . '/license_cancel.php';
 $settingsReturnUrl = $modulePublic . '/settings.php';
@@ -127,8 +136,7 @@ echo $twig->render('settings.html.twig', [
     'private_key_configured' => $settings->getJaasPrivateKey() !== '',
     'webhook_secret_configured' => $settings->getWebhookSecret() !== '',
     'recording_enabled' => $settings->isRecordingEnabled(),
-    'recording_webhook_url' => $webroot
-        . '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/public/webhooks/recording.php',
+    'recording_webhook_url' => $baseUrl . $modulePublicPath . '/webhooks/recording.php',
     'environment_overrides' => $settings->hasEnvironmentOverrides(),
     'csrf_token' => CsrfUtils::collectCsrfToken($session),
     'post_action' => 'settings.php',

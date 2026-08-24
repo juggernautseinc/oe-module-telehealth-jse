@@ -77,21 +77,82 @@ meeting link.
 If the texting module is missing, telehealth must fail gracefully (no fatal error):
 staff can still copy the link or email the patient.
 
-## Subscription and paywall
+## Subscription and paywall integration
 
 Configuration stays inside the module (gear icon and settings menu). Nothing is
 added to core **Administration → Config**.
 
+### Architecture
+
+```text
+OpenEMR module settings UI
+  → POST start_checkout (billing email, clinic name)
+  → MHDC POST /api/telehealth/v1/license/checkout/start
+  → Stripe Checkout Session (14-day trial on telehealth price)
+  → Admin completes Checkout
+  → Stripe webhooks → MHDC binds install_uuid ↔ subscription
+  → Module GET status / Refresh status
+  → Meetings unlock when status is trialing or active
+```
+
+- **OpenEMR module** stores only a local license *cache* (status, trial end, customer
+  id, install UUID snapshot). It never stores Stripe secret keys or card data.
+- **MHDC** (`app.myhealthdataconnect.com`) holds `STRIPE_SECRET_KEY`, creates Checkout
+  Sessions, and is the source of truth after webhooks.
+- **Auth:** module calls MHDC with `X-Telehealth-Api-Key`
+  (`OE_TELEHEALTH_MHDC_API_KEY` or gitignored `config/mhdc.local.php`).
+- **Return URLs:** success/cancel/portal return URLs must be **absolute**
+  (`https://host/...` or `http://host/...`). Relative webroot paths are rejected by
+  Stripe (`Not a valid URL`). `public/settings.php` builds absolute URLs from the
+  current request host/scheme.
+
+### Admin flow (configuration page)
+
 1. Open **Modules → Manage Modules** → gear on this module, or
    **Modules → 8x8 Telehealth Settings**.
-2. Enter billing email and clinic name.
-3. Click **Start 14-day free trial** (Stripe Checkout via MHDC).
-4. Complete Checkout; status becomes `trialing` / `active` after webhook + refresh.
-5. Meetings unlock only while the license is allowed; settings remain editable.
+2. Confirm SMTP readiness indicator (for later patient email invites).
+3. Enter **billing email** and **clinic / organization name**.
+4. Click **Start 14-day free trial**.
+5. Complete Stripe Checkout (payment method on file; charge after trial unless canceled).
+6. Land on module success/cancel page; click **Refresh status** if needed.
+7. When status is `trialing` or `active`, meetings unlock. Settings remain editable
+   even when meetings are locked (soft paywall).
 
-Trial countdown, days until card charge, and a 2-day pre-charge notice (audited on
-MHDC) are part of the license control plane. Stripe secrets and JaaS private keys
-for hosted mode live on MHDC, not in the clinic database.
+### License status meanings
+
+| Status | Meetings | Typical meaning |
+|--------|----------|-----------------|
+| `unconfigured` | Locked | No checkout started |
+| `checkout_pending` | Locked | Checkout started; subscription not confirmed yet |
+| `trialing` | Unlocked | 14-day trial active; countdown shown in UI |
+| `active` | Unlocked | Paid subscription current |
+| `past_due` | Locked | Payment failed / past due |
+| `canceled` / `inactive` | Locked | Subscription ended |
+| `check_failed` | Locked if stale | MHDC unreachable or status refresh failed |
+
+UI shows human labels (for example “Checkout in progress”, “Free trial active”),
+trial days remaining, days until card charge, and a warning inside the last two
+days of trial. MHDC also records a **2-day pre-charge notice** audit email for
+billing evidence.
+
+### Soft paywall behavior
+
+- **Settings / config:** always available to `admin/super`.
+- **Provider meeting launch** (`public/index.php`) and **patient join**
+  (`public/patient.php`): blocked when license is not allowed.
+- Allowed only for cached `trialing` / `active` with a recent successful status
+  check (stale cache fails closed after the grace window).
+
+### MHDC endpoints used by this module
+
+| Method | Path | Purpose |
+|--------|------|--------|
+| POST | `/api/telehealth/v1/license/checkout/start` | Create Stripe Checkout + bind install |
+| GET | `/api/telehealth/v1/license/status?install_uuid=` | Status + trial countdown fields |
+| POST | `/api/telehealth/v1/license/portal` | Stripe Customer Billing Portal |
+
+Product/price defaults are configured on MHDC (telehealth Stripe product/price),
+not hardcoded for clinics to manage in OpenEMR Admin Config.
 
 ## Database migration (settings storage)
 
@@ -188,17 +249,38 @@ Notes:
 
 ### SMTP / email invites
 
-- Settings shows SMTP not configured → fix OpenEMR Admin email/SMTP settings.
+- Settings shows SMTP not configured → fix OpenEMR Admin email/SMTP settings first.
+  Required baseline before promising email invites to staff.
+- Typical OpenEMR globals: email method SMTP, host, port, auth user/password, TLS,
+  and practice/from addresses used by `MyMailer`.
 - SMTP configured but mail not received → clinic must check host/port/auth, From
-  address, TLS, and provider logs. This is outside the telehealth module.
-- Do not open tickets against the telehealth module for third-party SMTP outages.
+  address, TLS, DNS/SPF/DKIM, and provider logs. This is outside the telehealth
+  module scope.
+- Do not open tickets against the telehealth module for third-party SMTP outages
+  or spam filtering at the clinic’s mail provider.
 
-### SMS invites
+### SMS invites (texting module upgrade)
 
+- SMS is **not** included in the telehealth baseline install.
 - SMS button missing or no-op → texting module not installed, not enabled, or not
-  configured. Install/configure the texting module upgrade.
+  configured. Install/configure the separate texting module upgrade.
 - SMS fails with vendor errors → resolve in the texting module (API keys, numbers,
   compliance). Telehealth only hands off the meeting link payload.
+
+### Paywall / Stripe Checkout
+
+- **Start trial returns error `Not a valid URL` / MHDC 502:** success and cancel
+  URLs must be absolute. Ensure you are on a build of `public/settings.php` that
+  prefixes scheme + host (not webroot-only paths). Access OpenEMR via a real host
+  header (for example `http://localhost:8300`), not a mis-set reverse proxy host.
+- **Status stuck on `checkout_pending`:** complete Stripe Checkout, confirm MHDC
+  webhook received subscription events, then click **Refresh status**.
+- **401 from MHDC:** `OE_TELEHEALTH_MHDC_API_KEY` / `config/mhdc.local.php` must
+  match MHDC `TELEHEALTH_API_KEY`.
+- **Meetings locked after payment:** wait for webhook, refresh status, confirm
+  status is `trialing` or `active` and the status check is not stale.
+- **Manage billing:** requires a bound Stripe customer; available after checkout
+  has created/linked a customer id.
 
 ### Schema not applied
 
