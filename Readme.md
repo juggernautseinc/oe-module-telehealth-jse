@@ -11,6 +11,8 @@ options.
   **Modules → 8x8 Telehealth Settings**
 - Stripe Checkout subscription / 14-day free trial via MHDC license service
   (no Stripe secrets stored in OpenEMR)
+- Stripe Checkout and billing portal open in a **new browser window** (required;
+  Stripe cannot run inside the Module Manager iframe)
 - Soft paywall: settings always available; meetings locked when trial/subscription
   is inactive
 - Encrypted module settings storage in the database (not Admin → Config globals)
@@ -82,18 +84,45 @@ staff can still copy the link or email the patient.
 Configuration stays inside the module (gear icon and settings menu). Nothing is
 added to core **Administration → Config**.
 
+### Why MHDC + Stripe Checkout (not Payment Links)
+
+Clinics must not paste Stripe subscription IDs by hand. The module starts a guided
+Checkout Session through MHDC so:
+
+- Stripe owns the **14-day free trial** countdown and card-on-file charge.
+- MHDC binds OpenEMR’s **Unique Installation ID** (`install_uuid`) to the Stripe
+  customer/subscription via Checkout metadata / `client_reference_id`.
+- Webhooks on MHDC keep license status current (`trialing`, `active`, `canceled`, …).
+- OpenEMR only caches status for enforcement and UI (soft paywall).
+
+Stripe **secret keys and card data never enter OpenEMR**.
+
 ### Architecture
 
 ```text
-OpenEMR module settings UI
-  → POST start_checkout (billing email, clinic name)
+Admin (Module Manager gear iframe OR Modules menu)
+  → Telehealth Settings UI (templates/settings.html.twig)
+  → POST start_checkout (billing email, clinic name)  [form target=_blank]
+  → public/settings.php builds absolute success/cancel URLs
   → MHDC POST /api/telehealth/v1/license/checkout/start
-  → Stripe Checkout Session (14-day trial on telehealth price)
-  → Admin completes Checkout
-  → Stripe webhooks → MHDC binds install_uuid ↔ subscription
-  → Module GET status / Refresh status
-  → Meetings unlock when status is trialing or active
+       (X-Telehealth-Api-Key)
+  → Stripe Checkout Session (mode=subscription, trial_period_days=14)
+  → NEW BROWSER WINDOW opens Checkout (Stripe blocks iframes)
+  → Admin completes Checkout in that window
+  → Stripe webhooks → MHDC binds install_uuid ↔ customer/subscription
+  → Admin returns to settings → Refresh status
+  → Module GET /api/telehealth/v1/license/status
+  → Local cache updated; meetings unlock when trialing/active
 ```
+
+Components:
+
+| Layer | Responsibility |
+|-------|----------------|
+| OpenEMR module UI | Paywall form, trial countdown, soft locks, refresh |
+| `LicenseService` / `MhdcClient` | Call MHDC; cache license row |
+| MHDC | Stripe API, webhooks, license DB, pre-charge notices |
+| Stripe | Checkout, trial, billing portal, charges |
 
 - **OpenEMR module** stores only a local license *cache* (status, trial end, customer
   id, install UUID snapshot). It never stores Stripe secret keys or card data.
@@ -105,6 +134,12 @@ OpenEMR module settings UI
   (`https://host/...` or `http://host/...`). Relative webroot paths are rejected by
   Stripe (`Not a valid URL`). `public/settings.php` builds absolute URLs from the
   current request host/scheme.
+- **New window (required):** Module Manager loads settings inside an iframe via
+  `moduleConfig.php`. Stripe Checkout cannot be displayed in an iframe. The
+  **Start 14-day free trial** and **Manage billing** forms use `target="_blank"`
+  / `formtarget="_blank"` so Stripe opens in a **new browser window or tab**.
+  The settings iframe stays open; after Checkout, the admin clicks
+  **Refresh status** in the original window.
 
 ### Admin flow (configuration page)
 
@@ -113,14 +148,28 @@ OpenEMR module settings UI
 2. Confirm SMTP readiness indicator (for later patient email invites).
 3. Enter **billing email** and **clinic / organization name**.
 4. Click **Start 14-day free trial**.
-5. Stripe Checkout opens in a **new browser window** (Stripe cannot be embedded in
-   the Module Manager iframe). Complete payment method setup there.
-6. Return to Telehealth Settings and click **Refresh status**.
-7. When status is `trialing` or `active`, meetings unlock. Settings remain editable
+5. Allow the browser popup if prompted. Stripe Checkout opens in a **new window**.
+6. Complete payment method setup in Stripe (not charged until trial ends unless
+   canceled per Stripe rules).
+7. Optional: Stripe may redirect that new window to
+   `public/license_success.php` or `public/license_cancel.php`.
+8. Return to Telehealth Settings (original window/iframe) and click
+   **Refresh status**.
+9. When status is `trialing` or `active`, meetings unlock. Settings remain editable
    even when meetings are locked (soft paywall).
 
-**Manage billing** also opens the Stripe Customer Portal in a new window for the
-same iframe limitation.
+**Manage billing** opens the Stripe Customer Portal in a new window the same way.
+Use it to update the card or cancel. Then **Refresh status** again.
+
+### UI surfaces
+
+| Surface | Path / entry | Role |
+|---------|--------------|------|
+| Gear config | `moduleConfig.php` → iframe `public/settings.php` | Primary Module Manager entry |
+| Settings menu | Modules → 8x8 Telehealth Settings | Same UI without outer iframe |
+| Paywall card | Top of settings Twig | Status, trial countdown, start trial, refresh, billing |
+| Success return | `public/license_success.php` | Post-Checkout landing; best-effort status sync |
+| Cancel return | `public/license_cancel.php` | Checkout canceled landing |
 
 ### License status meanings
 
@@ -273,18 +322,27 @@ Notes:
 
 ### Paywall / Stripe Checkout
 
+- **Stripe blank or blocked inside the gear panel:** expected if the form is not
+  using a new window. Checkout must open with `target="_blank"`. Do not try to
+  embed Stripe inside the Module Manager iframe.
+- **Popup blocked:** the browser may block the new window. Allow popups for the
+  OpenEMR site, then click **Start 14-day free trial** again.
 - **Start trial returns error `Not a valid URL` / MHDC 502:** success and cancel
   URLs must be absolute. Ensure you are on a build of `public/settings.php` that
   prefixes scheme + host (not webroot-only paths). Access OpenEMR via a real host
   header (for example `http://localhost:8300`), not a mis-set reverse proxy host.
-- **Status stuck on `checkout_pending`:** complete Stripe Checkout, confirm MHDC
-  webhook received subscription events, then click **Refresh status**.
+- **Status stuck on `checkout_pending`:** complete Stripe Checkout in the new
+  window, confirm MHDC webhook received subscription events, then click
+  **Refresh status** in the original settings window.
 - **401 from MHDC:** `OE_TELEHEALTH_MHDC_API_KEY` / `config/mhdc.local.php` must
   match MHDC `TELEHEALTH_API_KEY`.
 - **Meetings locked after payment:** wait for webhook, refresh status, confirm
   status is `trialing` or `active` and the status check is not stale.
 - **Manage billing:** requires a bound Stripe customer; available after checkout
-  has created/linked a customer id.
+  has created/linked a customer id. Opens in a new window like Checkout.
+- **Trial charge / cancel:** Stripe owns trial end and charging. MHDC may email a
+  2-day pre-charge notice and keep an audit row; clinics still manage cancel via
+  **Manage billing** (Customer Portal).
 
 ### Schema not applied
 
