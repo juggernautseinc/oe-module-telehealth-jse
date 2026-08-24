@@ -113,10 +113,14 @@ OpenEMR module settings UI
 2. Confirm SMTP readiness indicator (for later patient email invites).
 3. Enter **billing email** and **clinic / organization name**.
 4. Click **Start 14-day free trial**.
-5. Complete Stripe Checkout (payment method on file; charge after trial unless canceled).
-6. Land on module success/cancel page; click **Refresh status** if needed.
+5. Stripe Checkout opens in a **new browser window** (Stripe cannot be embedded in
+   the Module Manager iframe). Complete payment method setup there.
+6. Return to Telehealth Settings and click **Refresh status**.
 7. When status is `trialing` or `active`, meetings unlock. Settings remain editable
    even when meetings are locked (soft paywall).
+
+**Manage billing** also opens the Stripe Customer Portal in a new window for the
+same iframe limitation.
 
 ### License status meanings
 
