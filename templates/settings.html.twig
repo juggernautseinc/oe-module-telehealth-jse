@@ -1,0 +1,443 @@
+{% extends 'base.html.twig' %}
+
+{% block pagetitle %}{{ 'Telehealth Settings'|xlt }}{% endblock %}
+
+{% block head %}
+    {{ parent() }}
+    <style>
+        .th-paywall-card { border-width: 2px; }
+        .th-status-pill {
+            font-size: 0.95rem;
+            padding: 0.4rem 0.75rem;
+            border-radius: 999px;
+            font-weight: 600;
+            text-transform: none;
+        }
+        .th-countdown-box {
+            background: linear-gradient(135deg, #f8fafc 0%, #eef6ff 100%);
+            border: 1px solid #cfe2ff;
+            border-radius: 0.5rem;
+            padding: 1rem 1.25rem;
+        }
+        .th-countdown-number {
+            font-size: 2rem;
+            font-weight: 700;
+            line-height: 1.1;
+            color: #0d6efd;
+        }
+        .th-countdown-label {
+            font-size: 0.85rem;
+            color: #6c757d;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+        }
+        .th-progress {
+            height: 0.75rem;
+            border-radius: 999px;
+            background-color: #e9ecef;
+            overflow: hidden;
+        }
+        .th-progress > span {
+            display: block;
+            height: 100%;
+            background: linear-gradient(90deg, #198754, #0d6efd);
+        }
+        .th-progress.warn > span { background: linear-gradient(90deg, #fd7e14, #dc3545); }
+        .th-lock-banner {
+            border-left: 4px solid #ffc107;
+        }
+        .th-ok-banner {
+            border-left: 4px solid #198754;
+        }
+        .th-meta dt { font-weight: 600; }
+        .th-meta dd { margin-bottom: 0.35rem; }
+        .th-install-id { font-family: SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; font-size: 0.85rem; }
+    </style>
+{% endblock %}
+
+{% block content %}
+{% set status = license.status|default('unconfigured') %}
+{% set badge = 'secondary' %}
+{% if status == 'active' %}
+    {% set badge = 'success' %}
+{% elseif status == 'trialing' %}
+    {% set badge = 'primary' %}
+{% elseif status == 'checkout_pending' %}
+    {% set badge = 'info' %}
+{% elseif status == 'past_due' or status == 'check_failed' %}
+    {% set badge = 'warning' %}
+{% elseif status == 'canceled' or status == 'inactive' %}
+    {% set badge = 'danger' %}
+{% endif %}
+
+<div class="row">
+    <div class="col-12 col-xl-10">
+        <div class="d-flex flex-wrap justify-content-between align-items-center mb-3">
+            <h2 class="mb-0">{{ '8x8 Telehealth Settings'|xlt }}</h2>
+            <span class="badge badge-{{ badge }} bg-{{ badge }} th-status-pill">
+                {{ license.status_label|default(status)|text }}
+            </span>
+        </div>
+
+        {% if error_message %}
+            <div class="alert alert-danger" role="alert">{{ error_message|text }}</div>
+        {% endif %}
+        {% if success_message %}
+            <div class="alert alert-success" role="alert">{{ success_message|text }}</div>
+        {% endif %}
+
+        {# ===================== PAYWALL / SUBSCRIPTION ===================== #}
+        <div class="card mb-4 th-paywall-card border-{{ badge }}">
+            <div class="card-header bg-{{ badge }}{% if badge != 'warning' and badge != 'info' %} text-white{% endif %} d-flex justify-content-between align-items-center">
+                <strong>{{ 'Subscription &amp; free trial'|xlt }}</strong>
+                <span class="small">
+                    {% if license.allowed %}
+                        {{ 'Meetings unlocked'|xlt }}
+                    {% else %}
+                        {{ 'Meetings locked'|xlt }}
+                    {% endif %}
+                </span>
+            </div>
+            <div class="card-body">
+                {% if not license.allowed %}
+                    <div class="alert alert-warning th-lock-banner" role="alert">
+                        <strong>{{ 'Paywall active'|xlt }}</strong>
+                        <div class="mt-1">
+                            {{ 'Telehealth meetings are blocked until a free trial is started or a subscription is active. You can still edit module settings below.'|xlt }}
+                        </div>
+                    </div>
+                {% else %}
+                    <div class="alert alert-success th-ok-banner" role="alert">
+                        <strong>{{ 'License active'|xlt }}</strong>
+                        <div class="mt-1">
+                            {% if license.is_trialing %}
+                                {{ 'Your free trial is running. Providers can launch telehealth meetings.'|xlt }}
+                            {% else %}
+                                {{ 'Your subscription is active. Providers can launch telehealth meetings.'|xlt }}
+                            {% endif %}
+                        </div>
+                    </div>
+                {% endif %}
+
+                {% if license.is_trialing %}
+                    <div class="th-countdown-box mb-4">
+                        <div class="row align-items-center">
+                            <div class="col-md-4 mb-3 mb-md-0">
+                                <div class="th-countdown-label">{{ 'Trial days remaining'|xlt }}</div>
+                                <div class="th-countdown-number" id="th_days_remaining">
+                                    {{ license.trial_days_remaining is not null ? license.trial_days_remaining : '—' }}
+                                </div>
+                                <div class="text-muted small">
+                                    {{ 'of'|xlt }} {{ license.trial_days_total|text }} {{ 'day free trial'|xlt }}
+                                </div>
+                            </div>
+                            <div class="col-md-8">
+                                {% if license.trial_ends_at %}
+                                    <p class="mb-2">
+                                        <strong>{{ 'Trial ends'|xlt }}:</strong>
+                                        <span id="th_trial_ends_at">{{ license.trial_ends_at|text }}</span>
+                                    </p>
+                                {% endif %}
+                                {% if license.days_until_charge is not null %}
+                                    <p class="mb-2">
+                                        <strong>{{ 'Days until card is charged'|xlt }}:</strong>
+                                        {{ license.days_until_charge|text }}
+                                    </p>
+                                {% endif %}
+                                <div class="th-progress{% if license.precharge_notice_due %} warn{% endif %} mb-2"
+                                     role="progressbar"
+                                     aria-valuemin="0"
+                                     aria-valuemax="100"
+                                     aria-valuenow="{{ license.trial_percent_remaining|default(0)|attr }}">
+                                    <span style="width: {{ license.trial_percent_remaining|default(0)|attr }}%;"></span>
+                                </div>
+                                <div class="small text-muted" id="th_countdown_live">
+                                    {% if license.seconds_remaining is not null %}
+                                        {{ 'Time remaining'|xlt }}:
+                                        <span data-seconds="{{ license.seconds_remaining|attr }}">—</span>
+                                    {% endif %}
+                                </div>
+                                {% if license.precharge_notice_due %}
+                                    <div class="alert alert-warning mb-0 mt-3 py-2" role="alert">
+                                        {{ 'Your card on file will be charged within 2 days unless you cancel. Use Manage billing to update payment method or cancel.'|xlt }}
+                                    </div>
+                                {% endif %}
+                            </div>
+                        </div>
+                    </div>
+                {% elseif license.is_active %}
+                    <div class="th-countdown-box mb-4">
+                        <p class="mb-1"><strong>{{ 'Subscription'|xlt }}:</strong> {{ 'Active'|xlt }}</p>
+                        {% if license.license_expires_at %}
+                            <p class="mb-0"><strong>{{ 'Current period ends'|xlt }}:</strong> {{ license.license_expires_at|text }}</p>
+                        {% endif %}
+                    </div>
+                {% elseif status == 'checkout_pending' %}
+                    <div class="alert alert-info" role="alert">
+                        {{ 'Checkout was started but not finished, or the webhook has not confirmed the trial yet. Complete Stripe Checkout, then click Refresh status.'|xlt }}
+                    </div>
+                {% endif %}
+
+                <dl class="row th-meta mb-3">
+                    <dt class="col-sm-4">{{ 'Billing email'|xlt }}</dt>
+                    <dd class="col-sm-8">{{ license.billing_email ? license.billing_email|text : ('Not set'|xlt) }}</dd>
+
+                    <dt class="col-sm-4">{{ 'Clinic name'|xlt }}</dt>
+                    <dd class="col-sm-8">{{ license.clinic_name ? license.clinic_name|text : ('Not set'|xlt) }}</dd>
+
+                    <dt class="col-sm-4">{{ 'Last status check'|xlt }}</dt>
+                    <dd class="col-sm-8">{{ license.license_checked_at ? license.license_checked_at|text : ('Never'|xlt) }}</dd>
+
+                    <dt class="col-sm-4">{{ 'Unique Installation ID'|xlt }}</dt>
+                    <dd class="col-sm-8">
+                        <div class="input-group input-group-sm">
+                            <input type="text" class="form-control th-install-id" id="install_uuid" readonly value="{{ license.install_uuid|attr }}">
+                            <div class="input-group-append">
+                                <button type="button" class="btn btn-outline-secondary" id="copy_install_uuid">{{ 'Copy'|xlt }}</button>
+                            </div>
+                        </div>
+                        <small class="form-text text-muted">{{ 'Binds this OpenEMR install to your Stripe subscription. Support may ask for it.'|xlt }}</small>
+                    </dd>
+                </dl>
+
+                {% if license.smtp_configured %}
+                    <p class="text-success small mb-3">{{ 'OpenEMR SMTP is configured — patient email invites can be sent.'|xlt }}</p>
+                {% else %}
+                    <p class="text-warning small mb-3">{{ 'OpenEMR SMTP is not configured. Email invites will not send until Admin SMTP settings are completed. SMTP is the clinic responsibility.'|xlt }}</p>
+                {% endif %}
+
+                {% if license.show_paywall_form %}
+                    <hr>
+                    <h3 class="h5 mb-3">{{ 'Start your 14-day free trial'|xlt }}</h3>
+                    <p class="text-muted">
+                        {{ 'You will be redirected to Stripe Checkout to enter a payment method. You will not be charged until the trial ends. Cancel anytime from Manage billing.'|xlt }}
+                    </p>
+                    <form method="post" action="{{ post_action|attr }}" class="mb-3">
+                        <input type="hidden" name="csrf_token_form" value="{{ csrf_token|attr }}">
+                        <input type="hidden" name="token" value="{{ csrf_token|attr }}">
+                        <input type="hidden" name="license_action" value="start_checkout">
+
+                        <div class="form-row">
+                            <div class="form-group col-md-6">
+                                <label for="billing_email">{{ 'Billing email'|xlt }} <span class="text-danger">*</span></label>
+                                <input
+                                    id="billing_email"
+                                    name="billing_email"
+                                    type="email"
+                                    class="form-control"
+                                    required
+                                    value="{{ license.billing_email|attr }}"
+                                    autocomplete="email"
+                                >
+                            </div>
+                            <div class="form-group col-md-6">
+                                <label for="clinic_name">{{ 'Clinic / organization name'|xlt }} <span class="text-danger">*</span></label>
+                                <input
+                                    id="clinic_name"
+                                    name="clinic_name"
+                                    type="text"
+                                    class="form-control"
+                                    required
+                                    value="{{ license.clinic_name|attr }}"
+                                    autocomplete="organization"
+                                >
+                            </div>
+                        </div>
+                        <button type="submit" class="btn btn-success btn-lg">
+                            {{ 'Start 14-day free trial'|xlt }}
+                        </button>
+                    </form>
+                {% endif %}
+
+                <div class="d-flex flex-wrap mt-2">
+                    <form method="post" action="{{ post_action|attr }}" class="mr-2 mb-2">
+                        <input type="hidden" name="csrf_token_form" value="{{ csrf_token|attr }}">
+                        <input type="hidden" name="token" value="{{ csrf_token|attr }}">
+                        <input type="hidden" name="license_action" value="refresh_status">
+                        <button type="submit" class="btn btn-outline-primary">{{ 'Refresh status'|xlt }}</button>
+                    </form>
+
+                    {% if license.allowed or license.stripe_customer_id %}
+                        <form method="post" action="{{ post_action|attr }}" class="mb-2">
+                            <input type="hidden" name="csrf_token_form" value="{{ csrf_token|attr }}">
+                            <input type="hidden" name="token" value="{{ csrf_token|attr }}">
+                            <input type="hidden" name="license_action" value="billing_portal">
+                            <button type="submit" class="btn btn-outline-secondary">{{ 'Manage billing'|xlt }}</button>
+                        </form>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+
+        {# ===================== MODULE SETTINGS ===================== #}
+        {% if environment_overrides %}
+            <div class="alert alert-warning" role="alert">
+                {{ 'Environment variables are currently set and will override database values.'|xlt }}
+            </div>
+        {% endif %}
+
+        <div class="card mb-4">
+            <div class="card-header">
+                <strong>{{ 'Module settings'|xlt }}</strong>
+            </div>
+            <div class="card-body">
+                <form method="post" action="{{ post_action|attr }}">
+                    <input type="hidden" name="csrf_token_form" value="{{ csrf_token|attr }}">
+                    <input type="hidden" name="token" value="{{ csrf_token|attr }}">
+                    <input type="hidden" name="license_action" value="save_settings">
+
+                    <p class="text-muted">
+                        {{ 'Production (hosted) mode obtains meeting tokens from the license service. Local JaaS keys are optional for development or air-gapped installs.'|xlt }}
+                    </p>
+
+                    {% if show_local_credentials %}
+                    <div class="form-group mb-3">
+                        <label for="jaas_app_id">{{ 'JaaS App ID'|xlt }}</label>
+                        <input
+                            id="jaas_app_id"
+                            name="jaas_app_id"
+                            type="text"
+                            class="form-control"
+                            value="{{ current_app_id|attr }}"
+                            autocomplete="off"
+                        >
+                    </div>
+
+                    <div class="form-group mb-3">
+                        <label for="jaas_api_key">{{ 'JaaS API Key'|xlt }}</label>
+                        <input
+                            id="jaas_api_key"
+                            name="jaas_api_key"
+                            type="password"
+                            class="form-control"
+                            value=""
+                            autocomplete="new-password"
+                            placeholder="{{ (api_key_configured ? 'Configured (leave blank to keep current value)' : 'Enter API key')|xlt|attr }}"
+                        >
+                        <small class="form-text text-muted">
+                            {{ 'Leave blank to keep the existing stored API key.'|xlt }}
+                        </small>
+                    </div>
+
+                    <div class="form-group mb-3">
+                        <label for="jaas_private_key">{{ 'JaaS Private Key (PEM)'|xlt }}</label>
+                        <textarea
+                            id="jaas_private_key"
+                            name="jaas_private_key"
+                            class="form-control"
+                            rows="8"
+                            autocomplete="off"
+                            placeholder="{{ (private_key_configured ? 'Configured (leave blank to keep current key)' : 'Paste private key content including BEGIN/END lines')|xlt|attr }}"
+                        ></textarea>
+                        <small class="form-text text-muted">
+                            {{ 'Leave blank to keep the existing stored private key.'|xlt }}
+                        </small>
+                    </div>
+                    {% endif %}
+
+                    <div class="form-group mb-3">
+                        <label for="webhook_secret">{{ 'Webhook Secret'|xlt }}</label>
+                        <input
+                            id="webhook_secret"
+                            name="webhook_secret"
+                            type="password"
+                            class="form-control"
+                            value=""
+                            autocomplete="new-password"
+                            placeholder="{{ (webhook_secret_configured ? 'Configured (leave blank to keep current value)' : 'Enter webhook secret')|xlt|attr }}"
+                        >
+                        <small class="form-text text-muted">
+                            {{ 'Leave blank to keep the existing stored webhook secret.'|xlt }}
+                        </small>
+                    </div>
+
+                    <div class="form-group mb-3 form-check">
+                        <input
+                            id="recording_enabled"
+                            name="recording_enabled"
+                            type="checkbox"
+                            class="form-check-input"
+                            value="1"
+                            {% if recording_enabled %}checked{% endif %}
+                        >
+                        <label class="form-check-label" for="recording_enabled">{{ 'Enable session recording'|xlt }}</label>
+                        <small class="form-text text-muted d-block">
+                            {{ 'When enabled, moderators can start recording in JaaS and completed recordings are downloaded via webhook.'|xlt }}
+                        </small>
+                    </div>
+
+                    <div class="alert alert-info" role="alert">
+                        <strong>{{ 'Recording webhook URL'|xlt }}:</strong>
+                        <code>{{ recording_webhook_url|text }}</code>
+                        <div class="mt-1">
+                            {{ 'In the 8x8 console, add this endpoint for the RECORDING_UPLOADED event.'|xlt }}
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary">{{ 'Save Settings'|xlt }}</button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    const copyBtn = document.getElementById('copy_install_uuid');
+    copyBtn?.addEventListener('click', function () {
+        const input = document.getElementById('install_uuid');
+        if (!input) {
+            return;
+        }
+        input.select();
+        input.setSelectionRange(0, 99999);
+        if (navigator.clipboard?.writeText) {
+            navigator.clipboard.writeText(input.value);
+        } else {
+            document.execCommand('copy');
+        }
+        copyBtn.textContent = {{ 'Copied'|xlt|json_encode|raw }};
+        setTimeout(function () {
+            copyBtn.textContent = {{ 'Copy'|xlt|json_encode|raw }};
+        }, 1500);
+    });
+
+    const live = document.querySelector('#th_countdown_live [data-seconds]');
+    if (!live) {
+        return;
+    }
+    let remaining = parseInt(live.getAttribute('data-seconds') || '0', 10);
+    if (isNaN(remaining) || remaining < 0) {
+        remaining = 0;
+    }
+
+    function render() {
+        const d = Math.floor(remaining / 86400);
+        const h = Math.floor((remaining % 86400) / 3600);
+        const m = Math.floor((remaining % 3600) / 60);
+        const s = remaining % 60;
+        const parts = [];
+        if (d > 0) {
+            parts.push(d + 'd');
+        }
+        parts.push(String(h).padStart(2, '0') + 'h');
+        parts.push(String(m).padStart(2, '0') + 'm');
+        parts.push(String(s).padStart(2, '0') + 's');
+        live.textContent = parts.join(' ');
+        const daysEl = document.getElementById('th_days_remaining');
+        if (daysEl) {
+            daysEl.textContent = String(Math.ceil(remaining / 86400));
+        }
+    }
+
+    render();
+    setInterval(function () {
+        if (remaining > 0) {
+            remaining -= 1;
+            render();
+        }
+    }, 1000);
+})();
+</script>
+{% endblock %}

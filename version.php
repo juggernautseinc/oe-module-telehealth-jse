@@ -1,0 +1,13 @@
+<?php
+
+/**
+ * Module SQL versioning for oe-telehealth-8x8-jitsi.
+ * Used by the Modules installer to apply table.sql and versioned upgrades.
+ */
+
+$v_major = '1';
+$v_minor = '3';
+$v_patch = '0';
+$v_tag = '';
+// Increment when shipping schema changes so Module Manager runs upgrade SQL.
+$v_database = 4;
