@@ -210,12 +210,21 @@
                     <hr>
                     <h3 class="h5 mb-3">{{ 'Start your 14-day free trial'|xlt }}</h3>
                     <p class="text-muted">
-                        {{ 'You will be redirected to Stripe Checkout to enter a payment method. You will not be charged until the trial ends. Cancel anytime from Manage billing.'|xlt }}
+                        {{ 'Stripe Checkout opens in a new browser window (required because Stripe cannot run inside the module iframe). Enter a payment method there. You will not be charged until the trial ends. Cancel anytime from Manage billing.'|xlt }}
                     </p>
-                    <form method="post" action="{{ post_action|attr }}" class="mb-3">
+                    {# target=_blank: Stripe blocks iframe embedding; gear config loads this page in an iframe. #}
+                    <form
+                        method="post"
+                        action="{{ post_action|attr }}"
+                        class="mb-3 th-open-external-form"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-th-external="checkout"
+                    >
                         <input type="hidden" name="csrf_token_form" value="{{ csrf_token|attr }}">
                         <input type="hidden" name="token" value="{{ csrf_token|attr }}">
                         <input type="hidden" name="license_action" value="start_checkout">
+                        <input type="hidden" name="open_external" value="1">
 
                         <div class="form-row">
                             <div class="form-group col-md-6">
@@ -243,9 +252,12 @@
                                 >
                             </div>
                         </div>
-                        <button type="submit" class="btn btn-success btn-lg">
+                        <button type="submit" class="btn btn-success btn-lg" formtarget="_blank">
                             {{ 'Start 14-day free trial'|xlt }}
                         </button>
+                        <small class="form-text text-muted d-block mt-2">
+                            {{ 'After finishing in the Stripe window, return here and click Refresh status.'|xlt }}
+                        </small>
                     </form>
                 {% endif %}
 
@@ -258,11 +270,21 @@
                     </form>
 
                     {% if license.allowed or license.stripe_customer_id %}
-                        <form method="post" action="{{ post_action|attr }}" class="mb-2">
+                        <form
+                            method="post"
+                            action="{{ post_action|attr }}"
+                            class="mb-2 th-open-external-form"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-th-external="portal"
+                        >
                             <input type="hidden" name="csrf_token_form" value="{{ csrf_token|attr }}">
                             <input type="hidden" name="token" value="{{ csrf_token|attr }}">
                             <input type="hidden" name="license_action" value="billing_portal">
-                            <button type="submit" class="btn btn-outline-secondary">{{ 'Manage billing'|xlt }}</button>
+                            <input type="hidden" name="open_external" value="1">
+                            <button type="submit" class="btn btn-outline-secondary" formtarget="_blank">
+                                {{ 'Manage billing'|xlt }}
+                            </button>
                         </form>
                     {% endif %}
                 </div>
@@ -401,6 +423,29 @@
         setTimeout(function () {
             copyBtn.textContent = {{ 'Copy'|xlt|json_encode|raw }};
         }, 1500);
+    });
+
+    // Stripe cannot render inside iframes (Module Manager gear). Checkout/portal
+    // forms use target=_blank; keep this frame open and prompt refresh after.
+    document.querySelectorAll('form.th-open-external-form').forEach(function (form) {
+        form.addEventListener('submit', function () {
+            const kind = form.getAttribute('data-th-external') || 'checkout';
+            window.setTimeout(function () {
+                let note = document.getElementById('th-external-opened-note');
+                if (!note) {
+                    note = document.createElement('div');
+                    note.id = 'th-external-opened-note';
+                    note.className = 'alert alert-info mt-3';
+                    note.setAttribute('role', 'status');
+                    form.parentNode.insertBefore(note, form.nextSibling);
+                }
+                if (kind === 'portal') {
+                    note.textContent = {{ 'Stripe billing opened in a new browser window. When finished, return here and click Refresh status.'|xlt|json_encode|raw }};
+                } else {
+                    note.textContent = {{ 'Stripe Checkout opened in a new browser window. Complete payment method setup there, then return here and click Refresh status.'|xlt|json_encode|raw }};
+                }
+            }, 250);
+        });
     });
 
     const live = document.querySelector('#th_countdown_live [data-seconds]');
