@@ -1,0 +1,317 @@
+# OpenEMR 8x8 Jitsi Telehealth Module
+
+Custom module that launches provider/patient telehealth meetings through 8x8 JaaS
+(Jitsi as a Service), with an in-module subscription paywall and patient invite
+options.
+
+## Features
+
+- Provider meeting launcher and patient join page
+- Module Manager gear configuration (`moduleConfig.php`) and
+  **Modules → 8x8 Telehealth Settings**
+- Stripe Checkout subscription / 14-day free trial via MHDC license service
+  (no Stripe secrets stored in OpenEMR)
+- Soft paywall: settings always available; meetings locked when trial/subscription
+  is inactive
+- Encrypted module settings storage in the database (not Admin → Config globals)
+- Optional local JaaS credential mode for development / air-gapped installs
+- Patient presence tracking for waiting-room status
+- Session recording download via 8x8 webhook (optional)
+- **Patient invites (baseline):** copy meeting link + email via OpenEMR SMTP
+- **Patient invites (upgrade):** SMS when a compatible texting module is installed
+
+## Patient contact: SMTP (required baseline) and texting (feature upgrade)
+
+Getting the meeting link to the patient is a major part of the telehealth workflow.
+This module supports two channels. They are intentionally separated so clinics can
+go live with the lowest bar to entry.
+
+### Baseline: OpenEMR native SMTP (clinic responsibility)
+
+Email invites use OpenEMR core mail (`MyMailer`) and the site’s existing SMTP
+globals (Admin email / SMTP configuration).
+
+**Important:** SMTP setup, deliverability, sender address, and spam reputation are
+**the clinic’s responsibility**. This module does not ship or host an email
+provider. If SMTP is not configured, the settings page shows a warning and email
+invites will not send.
+
+What the clinic must configure in OpenEMR (typical fields):
+
+- Email method = SMTP
+- SMTP host, port, auth user/password (if required)
+- Secure transport (TLS/SSL) as required by the provider
+- From / practice return email path used by OpenEMR mail
+
+The telehealth settings UI reports whether `MyMailer::isConfigured()` is true so
+admins can see SMTP readiness before inviting patients.
+
+**Baseline invite options when SMTP works:**
+
+1. **Copy link** — always available to staff
+2. **Email** — sent through OpenEMR SMTP to the patient email on file
+
+### Feature upgrade: texting module (SMS)
+
+SMS invites are an **optional upgrade**, not part of the minimum install.
+
+When a compatible OpenEMR texting / SMS custom module is installed and configured
+(for example a Juggernaut text-messaging app that exposes telemedicine send
+helpers such as `SendTelemedicineMessage`), this module can text the patient
+meeting link.
+
+| Capability | Baseline (this module only) | With texting module upgrade |
+|------------|-----------------------------|-----------------------------|
+| Copy meeting link | Yes | Yes |
+| Email invite (OpenEMR SMTP) | Yes (clinic configures SMTP) | Yes |
+| SMS / text invite | No | Yes, if texting module is active and credentials work |
+| Texting vendor account / fees | N/A | Clinic’s responsibility via the texting module |
+
+**Documentation for sales / onboarding:**
+
+- Market **email + copy link** as included once SMTP is configured.
+- Market **SMS patient invites** as a **feature upgrade** that requires installing
+  and licensing/configuring the separate texting module.
+- Do not imply that SMS works out of the box with telehealth alone.
+
+If the texting module is missing, telehealth must fail gracefully (no fatal error):
+staff can still copy the link or email the patient.
+
+## Subscription and paywall integration
+
+Configuration stays inside the module (gear icon and settings menu). Nothing is
+added to core **Administration → Config**.
+
+### Architecture
+
+```text
+OpenEMR module settings UI
+  → POST start_checkout (billing email, clinic name)
+  → MHDC POST /api/telehealth/v1/license/checkout/start
+  → Stripe Checkout Session (14-day trial on telehealth price)
+  → Admin completes Checkout
+  → Stripe webhooks → MHDC binds install_uuid ↔ subscription
+  → Module GET status / Refresh status
+  → Meetings unlock when status is trialing or active
+```
+
+- **OpenEMR module** stores only a local license *cache* (status, trial end, customer
+  id, install UUID snapshot). It never stores Stripe secret keys or card data.
+- **MHDC** (`app.myhealthdataconnect.com`) holds `STRIPE_SECRET_KEY`, creates Checkout
+  Sessions, and is the source of truth after webhooks.
+- **Auth:** module calls MHDC with `X-Telehealth-Api-Key`
+  (`OE_TELEHEALTH_MHDC_API_KEY` or gitignored `config/mhdc.local.php`).
+- **Return URLs:** success/cancel/portal return URLs must be **absolute**
+  (`https://host/...` or `http://host/...`). Relative webroot paths are rejected by
+  Stripe (`Not a valid URL`). `public/settings.php` builds absolute URLs from the
+  current request host/scheme.
+
+### Admin flow (configuration page)
+
+1. Open **Modules → Manage Modules** → gear on this module, or
+   **Modules → 8x8 Telehealth Settings**.
+2. Confirm SMTP readiness indicator (for later patient email invites).
+3. Enter **billing email** and **clinic / organization name**.
+4. Click **Start 14-day free trial**.
+5. Complete Stripe Checkout (payment method on file; charge after trial unless canceled).
+6. Land on module success/cancel page; click **Refresh status** if needed.
+7. When status is `trialing` or `active`, meetings unlock. Settings remain editable
+   even when meetings are locked (soft paywall).
+
+### License status meanings
+
+| Status | Meetings | Typical meaning |
+|--------|----------|-----------------|
+| `unconfigured` | Locked | No checkout started |
+| `checkout_pending` | Locked | Checkout started; subscription not confirmed yet |
+| `trialing` | Unlocked | 14-day trial active; countdown shown in UI |
+| `active` | Unlocked | Paid subscription current |
+| `past_due` | Locked | Payment failed / past due |
+| `canceled` / `inactive` | Locked | Subscription ended |
+| `check_failed` | Locked if stale | MHDC unreachable or status refresh failed |
+
+UI shows human labels (for example “Checkout in progress”, “Free trial active”),
+trial days remaining, days until card charge, and a warning inside the last two
+days of trial. MHDC also records a **2-day pre-charge notice** audit email for
+billing evidence.
+
+### Soft paywall behavior
+
+- **Settings / config:** always available to `admin/super`.
+- **Provider meeting launch** (`public/index.php`) and **patient join**
+  (`public/patient.php`): blocked when license is not allowed.
+- Allowed only for cached `trialing` / `active` with a recent successful status
+  check (stale cache fails closed after the grace window).
+
+### MHDC endpoints used by this module
+
+| Method | Path | Purpose |
+|--------|------|--------|
+| POST | `/api/telehealth/v1/license/checkout/start` | Create Stripe Checkout + bind install |
+| GET | `/api/telehealth/v1/license/status?install_uuid=` | Status + trial countdown fields |
+| POST | `/api/telehealth/v1/license/portal` | Stripe Customer Billing Portal |
+
+Product/price defaults are configured on MHDC (telehealth Stripe product/price),
+not hardcoded for clinics to manage in OpenEMR Admin Config.
+
+## Database migration (settings storage)
+
+Module table `module_oe_telehealth_8x8_jitsi` stores:
+
+- Optional local JaaS fields: `jaas_app_id`, `jaas_api_key`, `jaas_private_key`
+- `webhook_secret`, `recording_enabled`
+- License/paywall cache: `billing_email`, `clinic_name`, `license_status`,
+  `license_checked_at`, `trial_ends_at`, `license_expires_at`,
+  `install_uuid_snapshot`, `stripe_customer_id`, `checkout_session_id`,
+  `credential_mode`
+
+Sensitive values use OpenEMR crypto helpers where applicable.
+
+Related tables:
+
+- `module_oe_telehealth_patient_presence` — waiting / presence
+- `module_oe_telehealth_recordings` — recording metadata
+
+### Fresh install
+
+1. Deploy under `interface/modules/custom_modules/oe-telehealth-8x8-jitsi/`.
+2. **Modules → Manage Modules** → Register → Install SQL → Enable.
+3. Confirm `version.php` reports **1.3.0**.
+4. Configure OpenEMR **SMTP** (required for email invites).
+5. Open **8x8 Telehealth Settings**, start the free trial / subscription.
+6. Optionally install and configure the **texting module** if SMS invites are desired.
+7. Smoke-test: provider launch, patient join, copy link, email invite; SMS only if
+   texting module is present.
+
+### Existing install upgrade
+
+1. Deploy module code (`version.php`, `table.sql`, `sql/`, settings UI).
+2. In **Modules → Manage Modules**, run **Upgrade SQL** for
+   `oe-telehealth-8x8-jitsi` when offered.
+3. Schema path includes versioned files such as:
+   - `sql/1_0_0-to-1_1_0_upgrade.sql`
+   - `sql/1_1_0-to-1_2_0_upgrade.sql`
+   - `sql/1_2_0-to-1_3_0_upgrade.sql` (license/paywall columns)
+4. Re-open settings, confirm subscription status, and verify SMTP warning/status.
+5. Smoke-test meetings and invites.
+
+### Optional environment overrides
+
+Runtime overrides (mainly local/dev or host secrets):
+
+- `OE_TELEHEALTH_JAAS_APP_ID`
+- `OE_TELEHEALTH_JAAS_API_KEY`
+- `OE_TELEHEALTH_JAAS_PRIVATE_KEY`
+- `OE_TELEHEALTH_MHDC_BASE_URL`
+- `OE_TELEHEALTH_MHDC_API_KEY`
+- `OE_TELEHEALTH_SHOW_LOCAL_CREDENTIALS=1` — show local JaaS key fields in UI
+
+Docker/dev may also use gitignored `config/mhdc.local.php` for MHDC API base URL
+and key. Prefer real environment secrets in production.
+
+### Uninstall cleanup
+
+Unregistering the module drops:
+
+- `module_oe_telehealth_patient_presence`
+- `module_oe_telehealth_recordings`
+- `module_oe_telehealth_8x8_jitsi`
+
+## Runtime notes
+
+- Settings require `admin/super` ACL and CSRF validation.
+- Meeting entry points soft-block when the subscription/trial is not allowed.
+- Hosted credential mode does not require clinics to paste JaaS private keys.
+- Local credential mode remains available for air-gapped or development use.
+- Patient SMS depends on an external texting module; absence must not break the UI.
+
+## Session recording
+
+1. Enable **Enable session recording** in **8x8 Telehealth Settings**.
+2. In the 8x8/JaaS console, add a webhook endpoint:
+   - URL:
+     `/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/public/webhooks/recording.php`
+   - Event: `RECORDING_UPLOADED`
+   - Use the webhook secret from module settings.
+3. During a meeting, a moderator starts recording in the JaaS UI.
+4. When 8x8 finishes processing, the webhook downloads the file:
+   - stored under `sites/<site>/documents/telehealth_recordings/`
+   - metadata in `module_oe_telehealth_recordings`
+   - attached as a patient document when room→patient mapping is known
+5. Download from **Modules → 8x8 Telehealth Recordings**.
+
+Notes:
+
+- JaaS cloud recording links are short-lived; this module downloads on webhook.
+- Recording must also be enabled on your 8x8 plan/app.
+
+## Troubleshooting
+
+### SMTP / email invites
+
+- Settings shows SMTP not configured → fix OpenEMR Admin email/SMTP settings first.
+  Required baseline before promising email invites to staff.
+- Typical OpenEMR globals: email method SMTP, host, port, auth user/password, TLS,
+  and practice/from addresses used by `MyMailer`.
+- SMTP configured but mail not received → clinic must check host/port/auth, From
+  address, TLS, DNS/SPF/DKIM, and provider logs. This is outside the telehealth
+  module scope.
+- Do not open tickets against the telehealth module for third-party SMTP outages
+  or spam filtering at the clinic’s mail provider.
+
+### SMS invites (texting module upgrade)
+
+- SMS is **not** included in the telehealth baseline install.
+- SMS button missing or no-op → texting module not installed, not enabled, or not
+  configured. Install/configure the separate texting module upgrade.
+- SMS fails with vendor errors → resolve in the texting module (API keys, numbers,
+  compliance). Telehealth only hands off the meeting link payload.
+
+### Paywall / Stripe Checkout
+
+- **Start trial returns error `Not a valid URL` / MHDC 502:** success and cancel
+  URLs must be absolute. Ensure you are on a build of `public/settings.php` that
+  prefixes scheme + host (not webroot-only paths). Access OpenEMR via a real host
+  header (for example `http://localhost:8300`), not a mis-set reverse proxy host.
+- **Status stuck on `checkout_pending`:** complete Stripe Checkout, confirm MHDC
+  webhook received subscription events, then click **Refresh status**.
+- **401 from MHDC:** `OE_TELEHEALTH_MHDC_API_KEY` / `config/mhdc.local.php` must
+  match MHDC `TELEHEALTH_API_KEY`.
+- **Meetings locked after payment:** wait for webhook, refresh status, confirm
+  status is `trialing` or `active` and the status check is not stale.
+- **Manage billing:** requires a bound Stripe customer; available after checkout
+  has created/linked a customer id.
+
+### Schema not applied
+
+If logs show missing columns/tables (for example `recording_enabled` or
+`module_oe_telehealth_recordings`):
+
+1. Confirm deploy includes current `version.php` and `sql/` upgrades.
+2. **Modules → Manage Modules** → **Install SQL** / **Upgrade SQL**.
+3. If no button appears, apply the appropriate manual SQL under `sql/` and sync:
+
+```sql
+UPDATE modules
+SET sql_version = '1.3.0'
+WHERE mod_directory = 'oe-telehealth-8x8-jitsi';
+```
+
+### Subscription / meetings locked
+
+- Complete Stripe Checkout and click **Refresh status**.
+- Confirm MHDC can be reached and `OE_TELEHEALTH_MHDC_API_KEY` matches the server.
+- Meetings stay locked for `unconfigured`, `checkout_pending`, `inactive`,
+  `canceled`, `past_due`, or stale/failed status checks.
+
+## Isolated tests
+
+From the OpenEMR project root (when the suite is present):
+
+```bash
+php /path/to/phpunit -c phpunit-isolated.xml
+# or
+composer test
+```
+
+See `tests/README.md` for suite details when available.
