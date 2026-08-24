@@ -12,18 +12,19 @@ $ignoreAuth = true;
 // Set $sessionAllowWrite to true to prevent session concurrency issues during authorization related code
 require_once dirname(__FILE__, 5) . '/globals.php';
 require_once dirname(__FILE__, 2) . '/vendor/autoload.php';
-require_once("$srcdir/patient.inc");
 
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\JavaWebToken;
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\BuildRoom;
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\Service\LicenseService;
 
-$room = $_GET['q'] ?? '';
-
+// Soft paywall first so unpaid installs fail closed without loading meeting dependencies.
 $licenseService = new LicenseService();
 if (!$licenseService->isMeetingAllowed()) {
+    http_response_code(403);
     die(text(xl('This telehealth session is unavailable. The clinic subscription is inactive or the trial has ended.')));
 }
+
+$room = $_GET['q'] ?? '';
 
 $patient = new BuildRoom();
 try {
