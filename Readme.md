@@ -16,7 +16,11 @@ options.
 - Soft paywall: settings always available; meetings locked when trial/subscription
   is inactive
 - Encrypted module settings storage in the database (not Admin → Config globals)
-- Optional local JaaS credential mode for development / air-gapped installs
+- **Hosted JaaS mode (default):** short-lived meeting JWTs minted by MHDC
+  (clinic never stores the master private key)
+- Optional **local** JaaS credential mode for development / air-gapped installs
+- Calendar categories seeded on install/upgrade: **Telehealth New Patient**,
+  **Telehealth Established**
 - Patient presence tracking for waiting-room status
 - Session recording download via 8x8 webhook (optional)
 - **Patient invites (baseline):** copy meeting link + email via OpenEMR SMTP
@@ -113,6 +117,13 @@ Admin (Module Manager gear iframe OR Modules menu)
   → Admin returns to settings → Refresh status
   → Module GET /api/telehealth/v1/license/status
   → Local cache updated; meetings unlock when trialing/active
+
+Provider/patient meeting launch (hosted mode)
+  → License gate (trialing/active, not stale)
+  → Module POST MHDC /api/telehealth/v1/meetings/token
+       (install_uuid, room, user, moderator, features)
+  → MHDC re-checks license, signs JaaS JWT with vaulted master key
+  → Module loads 8x8.vc iframe with jwt + namespaced room
 ```
 
 Components:
@@ -121,8 +132,9 @@ Components:
 |-------|----------------|
 | OpenEMR module UI | Paywall form, trial countdown, soft locks, refresh |
 | `LicenseService` / `MhdcClient` | Call MHDC; cache license row |
-| MHDC | Stripe API, webhooks, license DB, pre-charge notices |
+| MHDC | Stripe API, webhooks, license DB, pre-charge notices, **JaaS JWT mint** |
 | Stripe | Checkout, trial, billing portal, charges |
+| 8x8 JaaS | Meeting media; master App ID lives on MHDC in hosted mode |
 
 - **OpenEMR module** stores only a local license *cache* (status, trial end, customer
   id, install UUID snapshot). It never stores Stripe secret keys or card data.
@@ -205,9 +217,97 @@ billing evidence.
 | POST | `/api/telehealth/v1/license/checkout/start` | Create Stripe Checkout + bind install |
 | GET | `/api/telehealth/v1/license/status?install_uuid=` | Status + trial countdown fields |
 | POST | `/api/telehealth/v1/license/portal` | Stripe Customer Billing Portal |
+| POST | `/api/telehealth/v1/meetings/token` | Mint short-lived hosted JaaS JWT |
 
-Product/price defaults are configured on MHDC (telehealth Stripe product/price),
-not hardcoded for clinics to manage in OpenEMR Admin Config.
+Product/price defaults and master JaaS credentials are configured on MHDC only
+(not in OpenEMR Admin Config).
+
+## Configuration requirements
+
+### OpenEMR clinic (this module)
+
+Minimum to go live:
+
+1. **Install module** under
+   `interface/modules/custom_modules/oe-telehealth-8x8-jitsi/`.
+2. **Modules → Manage Modules** → Register → Install SQL → Enable.
+3. Confirm module SQL version is **1.4.0** (or run **Upgrade SQL**).
+4. Configure OpenEMR **SMTP** (required for email patient invites).
+5. Open **8x8 Telehealth Settings** (gear or Modules menu).
+6. Start the **14-day free trial** (Stripe Checkout in a new window).
+7. After Checkout, return to the original settings window → **Refresh status**
+   until status is `trialing` or `active`.
+8. Launch a meeting (**Direct Telehealth** / provider launcher). Hosted mode
+   requests a JWT from MHDC automatically.
+
+Optional:
+
+- Install/configure a compatible **texting module** for SMS invites.
+- Enable **session recording** and configure the 8x8 recording webhook.
+- Use **local credential mode** only for air-gapped/dev installs that must hold
+  JaaS keys in the module DB/env (not the default production path).
+
+Clinic-facing secrets:
+
+| Item | Where | Notes |
+|------|--------|--------|
+| Stripe secret / cards | Never in OpenEMR | MHDC + Stripe only |
+| Master JaaS private key | Never in OpenEMR (hosted) | MHDC vault only |
+| MHDC API key | Server env or gitignored `config/mhdc.local.php` | `X-Telehealth-Api-Key` |
+| Local JaaS keys | Only if `credential_mode=local` | Encrypted in module table / env |
+
+### MHDC control plane (vendor)
+
+Required environment on `app.myhealthdataconnect.com` (example keys):
+
+| Variable | Purpose |
+|----------|---------|
+| `STRIPE_SECRET_KEY` | Create Checkout, portal, retrieve subscriptions |
+| `TELEHEALTH_STRIPE_PRODUCT_ID` | Telehealth product |
+| `TELEHEALTH_STRIPE_PRICE_ID` | Subscription price (trial attached in Checkout) |
+| `TELEHEALTH_API_KEY` | Auth for module → MHDC API calls |
+| `JAAS_APP_ID` | Shared 8x8 JaaS App ID |
+| `JAAS_API_KEY` | JaaS API key id (`kid` for JWT header) |
+| `JAAS_PRIVATE_KEY` | Master PEM (support `\n` escaped single-line in `.env`) |
+
+MHDC must:
+
+- Receive Stripe webhooks and bind `install_uuid` → customer/subscription.
+- Serve license checkout/status/portal APIs.
+- Serve `POST /api/telehealth/v1/meetings/token` and refuse mint when license is
+  not `trialing`/`active` or when JaaS env is incomplete (**503**).
+
+### Credential modes
+
+| Mode | Default | Who signs JWT | Clinic pastes JaaS keys? |
+|------|---------|---------------|--------------------------|
+| `hosted` | Yes | MHDC | No |
+| `local` | No | OpenEMR module | Yes (dev/air-gap) |
+
+In **hosted** mode, meeting launch fails closed with a clear error if MHDC is
+unreachable or JaaS master credentials are missing on MHDC — not with a silent
+blank page.
+
+### Calendar categories
+
+On Install SQL / Upgrade SQL to **1.4.0**, the module seeds (idempotent
+`#IfNotRow` on `pc_constant_id`):
+
+| Constant ID | Name | Duration |
+|-------------|------|----------|
+| `telehealthnewpatient` | Telehealth New Patient | 30 minutes |
+| `telehealthestablished` | Telehealth Established | 30 minutes |
+
+These appear in the OpenEMR calendar category list for scheduling telehealth
+appointments. Existing rows are not duplicated.
+
+### Network / URL requirements
+
+- OpenEMR must reach MHDC over HTTPS (`OE_TELEHEALTH_MHDC_BASE_URL` if not default).
+- Stripe Checkout **success/cancel** URLs must be absolute (`http(s)://host/...`).
+- Checkout/portal open in a **new browser window** (iframe blocked by Stripe).
+- Success/cancel pages are **standalone** and do not restore the OpenEMR session;
+  admins refresh status in the original window.
 
 ## Database migration (settings storage)
 
@@ -231,12 +331,13 @@ Related tables:
 
 1. Deploy under `interface/modules/custom_modules/oe-telehealth-8x8-jitsi/`.
 2. **Modules → Manage Modules** → Register → Install SQL → Enable.
-3. Confirm `version.php` reports **1.3.0**.
+3. Confirm `version.php` reports **1.4.0**.
 4. Configure OpenEMR **SMTP** (required for email invites).
 5. Open **8x8 Telehealth Settings**, start the free trial / subscription.
-6. Optionally install and configure the **texting module** if SMS invites are desired.
-7. Smoke-test: provider launch, patient join, copy link, email invite; SMS only if
-   texting module is present.
+6. **Refresh status** after Checkout; confirm `trialing`/`active` and meetings unlocked.
+7. Smoke-test: **Direct Telehealth** / provider launch (hosted JWT), patient join,
+   copy link, email invite; SMS only if texting module is present.
+8. Optionally install and configure the **texting module** if SMS invites are desired.
 
 ### Existing install upgrade
 
@@ -247,8 +348,11 @@ Related tables:
    - `sql/1_0_0-to-1_1_0_upgrade.sql`
    - `sql/1_1_0-to-1_2_0_upgrade.sql`
    - `sql/1_2_0-to-1_3_0_upgrade.sql` (license/paywall columns)
+   - `sql/1_3_0-to-1_4_0_upgrade.sql` (telehealth calendar categories)
 4. Re-open settings, confirm subscription status, and verify SMTP warning/status.
-5. Smoke-test meetings and invites.
+5. Confirm calendar categories **Telehealth New Patient** and
+   **Telehealth Established** exist (or were already present).
+6. Smoke-test meetings (hosted JWT) and invites.
 
 ### Optional environment overrides
 
@@ -276,8 +380,9 @@ Unregistering the module drops:
 
 - Settings require `admin/super` ACL and CSRF validation.
 - Meeting entry points soft-block when the subscription/trial is not allowed.
-- Hosted credential mode does not require clinics to paste JaaS private keys.
+- Hosted credential mode mints JWTs via MHDC; clinics do not paste JaaS private keys.
 - Local credential mode remains available for air-gapped or development use.
+- Calendar categories for telehealth are created on install/upgrade (idempotent).
 - Patient SMS depends on an external texting module; absence must not break the UI.
 
 ## Session recording
@@ -361,9 +466,22 @@ If logs show missing columns/tables (for example `recording_enabled` or
 
 ```sql
 UPDATE modules
-SET sql_version = '1.3.0'
+SET sql_version = '1.4.0'
 WHERE mod_directory = 'oe-telehealth-8x8-jitsi';
 ```
+
+### Hosted meeting JWT / Direct Telehealth
+
+- Message about unable to start session / hosted credentials: MHDC must have
+  `JAAS_APP_ID`, `JAAS_API_KEY`, and `JAAS_PRIVATE_KEY` configured. Mint endpoint
+  returns **503** when those are missing.
+- **401** from meetings/token: module MHDC API key does not match
+  `TELEHEALTH_API_KEY`.
+- **403** from meetings/token: install UUID not licensed (`trialing`/`active`).
+- License shows unlocked but launch fails: check OpenEMR error log for
+  `Telehealth JWT mint failed` and MHDC connectivity from the OpenEMR host.
+- Local/dev without MHDC JaaS: set `credential_mode=local` and supply JaaS keys
+  via settings/env (not recommended for production clinics).
 
 ### Subscription / meetings locked
 
