@@ -30,12 +30,21 @@ $patient = new BuildRoom();
 try {
     $token = new JavaWebToken();
 } catch (\Throwable $e) {
-    die(text(xl('Telehealth is not configured. Ask an administrator to complete 8x8 Telehealth Settings.')));
+    error_log('Telehealth JWT init failed: ' . $e->getMessage());
+    die(text(xl('Unable to start telehealth session. Hosted credentials may be missing or the license service is unreachable.')));
 }
-$appId = $token->getAppId();
 $details = $patient->getPatientInfo();
 
 $username = "Enter Name Here";
+
+try {
+    $jwt = $token->buildToken($details['email'] ?? '', $username, false, $room);
+    $appId = $token->getAppId();
+    $meetingRoom = $token->getResolvedRoom($room);
+} catch (\Throwable $e) {
+    error_log('Telehealth JWT mint failed: ' . $e->getMessage());
+    die(text(xl('Unable to start telehealth session. Hosted credentials may be missing or the license service is unreachable.')));
+}
 
 ?>
 
@@ -52,9 +61,9 @@ $username = "Enter Name Here";
     <script type="text/javascript">
 	window.onload = () => {
 	    const api = new JitsiMeetExternalAPI("8x8.vc", {
-		roomName: "<?php echo attr($appId); ?>/<?php echo attr($room); ?>",
+		roomName: "<?php echo attr($appId); ?>/<?php echo attr($meetingRoom); ?>",
 		parentNode: document.querySelector('#jaas-container'),
-		jwt: <?php echo js_escape($token->buildToken($details['email'] ?? '', $username, false, $room)); ?>
+		jwt: <?php echo js_escape($jwt); ?>
 	    });
 	}
     </script>
