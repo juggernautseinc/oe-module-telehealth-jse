@@ -43,4 +43,19 @@ interface MhdcClientInterface
      * @return array{portal_url: string}
      */
     public function createBillingPortal(string $installUuid, string $returnUrl): array;
+
+    /**
+     * Mint a short-lived hosted JaaS JWT (master keys stay on MHDC).
+     *
+     * @param array{
+     *     install_uuid: string,
+     *     room: string,
+     *     user_email?: string,
+     *     user_name?: string,
+     *     is_moderator?: bool,
+     *     features?: array{recording?: bool, livestreaming?: bool, transcription?: bool, outbound?: bool}
+     * } $payload
+     * @return array{jwt: string, app_id: string, room: string, expires_at: int, allowed?: bool, status?: string}
+     */
+    public function mintMeetingToken(array $payload): array;
 }

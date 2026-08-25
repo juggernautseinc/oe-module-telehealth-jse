@@ -79,6 +79,16 @@ class MhdcClient implements MhdcClientInterface
         return $response;
     }
 
+
+    public function mintMeetingToken(array $payload): array
+    {
+        $response = $this->request('POST', '/api/telehealth/v1/meetings/token', $payload);
+        if (empty($response['jwt']) || empty($response['app_id'])) {
+            throw new TelehealthLicenseException('MHDC meeting token response missing jwt or app_id.');
+        }
+        return $response;
+    }
+
     /**
      * @param array<string, mixed>|null $body
      * @return array<string, mixed>

@@ -41,9 +41,12 @@ $room = new BuildRoom();
 try {
     $token = new JavaWebToken();
 } catch (\Throwable $e) {
-    die(text(xl('Telehealth is not configured. Ask an administrator to complete 8x8 Telehealth Settings.')));
+    error_log('Telehealth JWT init failed: ' . $e->getMessage());
+    die(text(xl('Unable to start telehealth session. Hosted credentials may be missing or the license service is unreachable. Ask an administrator to check 8x8 Telehealth Settings.')));
 }
-$appId = $token->getAppId();
+
+// Build JWT before reading appId/room (hosted mode fills these from MHDC mint).
+// Deferred until after $details/$p_room are known.
 $details = [];
 
 if (!empty($authUserId)) {
@@ -94,6 +97,15 @@ if (!empty($_POST['cellphone'])) {
     $contactPatient->textLink();
 }
 
+try {
+    $jwt = $token->buildToken($email, $username, $ismoderator, $p_room);
+    $appId = $token->getAppId();
+    $meetingRoom = $token->getResolvedRoom($p_room);
+} catch (\Throwable $e) {
+    error_log('Telehealth JWT mint failed: ' . $e->getMessage());
+    die(text(xl('Unable to start telehealth session. Hosted credentials may be missing or the license service is unreachable. Ask an administrator to check 8x8 Telehealth Settings.')));
+}
+
 ?>
 
 <!DOCTYPE html>
@@ -109,9 +121,9 @@ if (!empty($_POST['cellphone'])) {
     <script type="text/javascript">
 	window.onload = () => {
 	    const api = new JitsiMeetExternalAPI("8x8.vc", {
-		roomName: "<?php echo attr($appId); ?>/<?php echo attr($p_room); ?>",
+		roomName: "<?php echo attr($appId); ?>/<?php echo attr($meetingRoom); ?>",
 		parentNode: document.querySelector('#jaas-container'),
-		jwt: <?php echo js_escape($token->buildToken($details['email'], $username, $ismoderator, $p_room)); ?>
+		jwt: <?php echo js_escape($jwt); ?>
 	    });
 	}
     </script>
