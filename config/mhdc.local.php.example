@@ -1,0 +1,11 @@
+<?php
+/**
+ * Example MHDC local config. Copy to mhdc.local.php for local/dev only.
+ * Never commit real API keys. Prefer environment variables in production:
+ *   export OE_TELEHEALTH_MHDC_BASE_URL=https://app.myhealthdataconnect.com
+ *   export OE_TELEHEALTH_MHDC_API_KEY=...
+ */
+return [
+    'base_url' => 'https://app.myhealthdataconnect.com',
+    // 'api_key' => 'replace-me-or-use-env',
+];

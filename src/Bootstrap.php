@@ -11,6 +11,7 @@
 namespace Juggernaut\Modules\OeTelehealth8x8Jitsi;
 
 use OpenEMR\Events\PatientDemographics\RenderEvent;
+use OpenEMR\Events\Core\ScriptFilterEvent;
 use OpenEMR\Menu\MenuEvent;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 use OpenEMR\Common\Session\SessionWrapperFactory;
@@ -34,14 +35,14 @@ class Bootstrap
         $this->eventDispatcher->addListener(RenderEvent::EVENT_RENDER_POST_PAGELOAD, [$this, 'renderTelehealthButton']);
         $this->eventDispatcher->addListener(MenuEvent::MENU_UPDATE, [$this, 'addTelehealthSettingsMenuItem']);
         $this->eventDispatcher->addListener(MenuEvent::MENU_UPDATE, [$this, 'addTelehealthRecordingsMenuItem']);
+        // Flow Board (patient_tracker.php) uses Header::setupHeader -> ScriptFilterEvent.
+        $this->eventDispatcher->addListener(ScriptFilterEvent::EVENT_NAME, [$this, 'addFlowBoardScripts']);
     }
 
 
     public function renderTelehealthButton(RenderEvent $event): void
     {
-        if (!$this->isModuleEnabled('oe-telehealth-8x8-jitsi')) {
-            //return;
-        }
+        // Bootstrap only loads when the module is enabled, so no separate enable gate here.
         $pid = $this->session->get('pid') ?? "''";
         // Determine the protocol (http or https)
         $protocol = isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? 'https://' : 'http://';
@@ -55,6 +56,10 @@ class Bootstrap
         // Check if we're on the patient tracker page and load our script if needed
         $this->registerPatientTrackerScript();
 
+        // Presence/invite status for Direct Telehealth button on patient chart
+        $moduleDir = $GLOBALS['webroot'] . '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi';
+        echo '<script src="' . attr($moduleDir . '/public/js/patient_presence_tracker.js') . '"></script>';
+
         ?>
         <script>
             let tnavbar = document.querySelector('#myNavbar');
@@ -65,10 +70,11 @@ class Bootstrap
             let webroot = '<?php echo $GLOBALS['webroot']; ?>';
             let tbuttonTitle = '<?php echo xlt('Direct Telehealth') ?>';
             let tele = document.createElement("div");
+            let patientPid = <?php echo json_encode((string) $pid); ?>;
 
             document.addEventListener('DOMContentLoaded', function() {
                 tele.id = "direct";
-                tele.innerHTML = '<button class="btn btn-warning ml-2 d-inline-block" id="directconnectelehealth">' + tbuttonTitle + '</button>';
+                tele.innerHTML = '<button class="btn btn-warning ml-2 d-inline-block" id="directconnectelehealth" data-pid="' + patientPid + '">' + tbuttonTitle + '</button>';
                 tnavbar.appendChild(tele);
 
                 document
@@ -128,6 +134,7 @@ class Bootstrap
         // Original patient tracker script registration code
         if ($is_patient_tracker) {
             $moduleDir = $GLOBALS['webroot'] . '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi';
+            echo '<script src="' . $moduleDir . '/public/js/flowboard_invite_helpers.js"></script>';
             echo '<script src="' . $moduleDir . '/public/js/patient_tracker_button.js"></script>';
         }
     }
@@ -136,6 +143,65 @@ class Bootstrap
      * @param string $string
      * @return bool
      */
+
+    /**
+     * Inject Flow Board camera invite scripts on patient_tracker.php.
+     */
+    public function addFlowBoardScripts(ScriptFilterEvent $event): void
+    {
+        $pageName = method_exists($event, 'getPageName') ? (string) $event->getPageName() : '';
+        $scriptPath = '';
+        if (defined('OpenEMR\\Events\\Core\\ScriptFilterEvent::CONTEXT_ARGUMENT_SCRIPT_NAME')) {
+            $scriptPath = (string) ($event->getContextArgument(ScriptFilterEvent::CONTEXT_ARGUMENT_SCRIPT_NAME) ?? '');
+        }
+
+        $isFlowBoard = (
+            $pageName === 'patient_tracker.php'
+            || str_ends_with($scriptPath, '/patient_tracker/patient_tracker.php')
+            || str_contains($scriptPath, 'patient_tracker.php')
+        );
+        if (!$isFlowBoard) {
+            return;
+        }
+
+        // Build URL path the browser can load. Some Docker layouts set webroot to
+        // "/openemr" while the vhost document root is already the openemr folder
+        // (URLs are /interface/... not /openemr/interface/...).
+        $webroot = (string) ($this->globals->get('webroot') ?? ($GLOBALS['webroot'] ?? ''));
+        $webroot = rtrim($webroot, '/');
+        $relative = '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/public/js';
+        $candidates = [];
+        if ($webroot !== '') {
+            $candidates[] = $webroot . $relative;
+        }
+        $candidates[] = $relative;
+
+        $base = $relative;
+        foreach ($candidates as $candidateBase) {
+            // Prefer a path that exists on disk after webroot stripping logic.
+            $fsProbe = $candidateBase;
+            if ($webroot !== '' && str_starts_with($fsProbe, $webroot . '/')) {
+                $fsProbe = substr($fsProbe, strlen($webroot));
+            }
+            $abs = rtrim((string) ($GLOBALS['fileroot'] ?? ''), '/') . $fsProbe . '/patient_tracker_button.js';
+            if (is_readable($abs)) {
+                $base = $candidateBase;
+                // If webroot-prefixed path is not how the site is browsed, keep relative.
+                // Detect via SCRIPT_NAME not containing webroot.
+                $scriptName = (string) ($_SERVER['SCRIPT_NAME'] ?? '');
+                if ($webroot !== '' && $scriptName !== '' && !str_starts_with($scriptName, $webroot . '/') && !str_starts_with($scriptName, $webroot)) {
+                    $base = $relative;
+                }
+                break;
+            }
+        }
+
+        $scripts = $event->getScripts();
+        $scripts[] = $base . '/flowboard_invite_helpers.js';
+        $scripts[] = $base . '/patient_tracker_button.js';
+        $event->setScripts($scripts);
+    }
+
     private function isModuleEnabled(string $string)
     {
         return (bool) $this->eventDispatcher->hasListeners($string);

@@ -1,138 +1,100 @@
 /**
- * Patient Presence Tracker for Telehealth
- * 
- * This script periodically checks if patients are waiting in telehealth rooms
- * and updates the telehealth button color accordingly.
+ * Patient chart Direct Telehealth button status:
+ * - green when patient is waiting in room
+ * - otherwise default yellow/warning
  */
-
-const PatientTracker = (function() {
-    // Private variables
-    const POLLING_INTERVAL = 15000; // 15 seconds
-    const DEFAULT_BUTTON_CLASS = 'btn-warning'; // Yellow button (default)
-    const PATIENT_WAITING_CLASS = 'btn-success'; // Green button (patient waiting)
+const PatientTracker = (function () {
+    const POLLING_INTERVAL = 15000;
+    const DEFAULT_BUTTON_CLASS = 'btn-warning';
+    const PATIENT_WAITING_CLASS = 'btn-success';
     let pollingTimer = null;
-    
-    // Private methods
-    const checkPatientPresence = function() {
-        // Get the telehealth button element
+
+    const moduleBase = (function () {
+        // Bootstrap injects full URL path via button page; derive from script if needed
+        const scripts = document.getElementsByTagName('script');
+        for (let i = 0; i < scripts.length; i++) {
+            const src = scripts[i].src || '';
+            const idx = src.indexOf('/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/');
+            if (idx >= 0) {
+                return src.substring(0, idx + '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi'.length);
+            }
+        }
+        return (top.webroot_url || '') + '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi';
+    })();
+
+    const checkPatientPresence = function () {
         const telehealthButton = document.getElementById('directconnectelehealth');
-        
-        // If button doesn't exist, stop polling
         if (!telehealthButton) {
-            console.warn('Telehealth button not found, stopping presence check');
             stopPolling();
             return;
         }
-        
-        // Ensure we have a valid session
-        top.restoreSession();
-        
-        // Check for patient presence via AJAX
-        fetch('./modules/custom_modules/oe-telehealth-8x8-jitsi/public/api/patient_status.php', {
-            method: 'GET',
-            headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json'
-            },
-            credentials: 'same-origin' // Send cookies for session authentication
-        })
-        .then(response => {
-            if (!response.ok) {
-                throw new Error('Network response was not ok');
-            }
-            return response.json();
-        })
-        .then(data => {
-            // If we have active rooms with patients present
-            if (data.active_rooms && data.active_rooms.length > 0) {
-                // Change button to green
-                telehealthButton.classList.remove(DEFAULT_BUTTON_CLASS);
-                telehealthButton.classList.add(PATIENT_WAITING_CLASS);
-                
-                // Optional: Add tooltip with patient information
-                const patientNames = data.active_rooms.map(room => room.patient_name).join(', ');
-                telehealthButton.setAttribute('title', 'Patient(s) waiting: ' + patientNames);
-                
-                // Add a small badge with the count of waiting patients
-                updateOrCreateBadge(telehealthButton, data.active_rooms.length);
-                
-            } else {
-                // No patients waiting, revert to default yellow color
-                telehealthButton.classList.remove(PATIENT_WAITING_CLASS);
-                telehealthButton.classList.add(DEFAULT_BUTTON_CLASS);
-                telehealthButton.setAttribute('title', 'Direct Telehealth');
-                
-                // Remove any badge if it exists
-                const existingBadge = telehealthButton.querySelector('.patient-count-badge');
-                if (existingBadge) {
-                    existingBadge.remove();
-                }
-            }
-        })
-        .catch(error => {
-            console.error('Error checking for patient presence:', error);
-            // On error, keep default button appearance
-        });
-    };
-    
-    // Helper method to update or create a badge with patient count
-    const updateOrCreateBadge = function(buttonElement, count) {
-        let badge = buttonElement.querySelector('.patient-count-badge');
-        
-        // If badge doesn't exist, create it
-        if (!badge) {
-            badge = document.createElement('span');
-            badge.className = 'patient-count-badge badge badge-light ml-1';
-            badge.style.fontSize = '0.8em';
-            badge.style.position = 'relative';
-            badge.style.top = '-1px';
-            buttonElement.appendChild(badge);
+
+        if (typeof top.restoreSession === 'function') {
+            top.restoreSession();
         }
-        
-        // Update the badge text
-        badge.textContent = count;
+
+        const pid = telehealthButton.getAttribute('data-pid') || '';
+        const url = moduleBase + '/public/api/invite.php?pid=' + encodeURIComponent(pid || '0');
+
+        fetch(url, {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            credentials: 'same-origin',
+        })
+            .then((response) => {
+                if (!response.ok) {
+                    throw new Error('Network response was not ok');
+                }
+                return response.json();
+            })
+            .then((data) => {
+                const waiting = !!(data && data.patient_waiting);
+                if (waiting) {
+                    telehealthButton.classList.remove(DEFAULT_BUTTON_CLASS);
+                    telehealthButton.classList.add(PATIENT_WAITING_CLASS);
+                    telehealthButton.setAttribute('title', 'Patient is waiting in the telehealth room');
+                } else {
+                    telehealthButton.classList.remove(PATIENT_WAITING_CLASS);
+                    telehealthButton.classList.add(DEFAULT_BUTTON_CLASS);
+                    const invite = data && data.invite ? data.invite : null;
+                    if (invite && invite.invited) {
+                        const when = invite.datetime_queued || '';
+                        const sentLabel = invite.sent ? 'sent' : 'queued (not sent yet)';
+                        telehealthButton.setAttribute(
+                            'title',
+                            'Direct Telehealth — invite ' + sentLabel + (when ? (' at ' + when) : '')
+                        );
+                    } else {
+                        telehealthButton.setAttribute('title', 'Direct Telehealth');
+                    }
+                }
+            })
+            .catch((error) => {
+                console.error('Error checking for patient presence:', error);
+            });
     };
-    
-    // Public methods
+
+    const stopPolling = function () {
+        if (pollingTimer) {
+            clearInterval(pollingTimer);
+            pollingTimer = null;
+        }
+    };
+
     return {
-        /**
-         * Start polling for patient presence
-         */
-        startPolling: function() {
-            // First immediate check
+        startPolling: function () {
             checkPatientPresence();
-            
-            // Then set up interval
             if (!pollingTimer) {
                 pollingTimer = setInterval(checkPatientPresence, POLLING_INTERVAL);
-                console.log('Patient presence polling started');
             }
         },
-        
-        /**
-         * Stop polling for patient presence
-         */
-        stopPolling: function() {
-            if (pollingTimer) {
-                clearInterval(pollingTimer);
-                pollingTimer = null;
-                console.log('Patient presence polling stopped');
-            }
-        },
-        
-        /**
-         * Force an immediate check for patient presence
-         */
-        checkNow: function() {
-            checkPatientPresence();
-        }
+        stopPolling: stopPolling,
+        checkNow: checkPatientPresence,
     };
 })();
 
-// Initialize the tracker when the DOM is fully loaded
-document.addEventListener('DOMContentLoaded', function() {
-    // Start polling after a short delay to ensure all elements are loaded
-    setTimeout(function() {
+document.addEventListener('DOMContentLoaded', function () {
+    setTimeout(function () {
         PatientTracker.startPolling();
     }, 1000);
 });

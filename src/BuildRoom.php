@@ -24,10 +24,12 @@ class BuildRoom
     {
 	    return sqlQuery("SELECT `uuid` FROM `patient_data` WHERE `pid` = ?", [$this->session->get('pid')]);
     }
+    /**
+     * Cryptographically random local room id (not derived from pid/DOB).
+     */
     public function createMeetingId(): string
     {
-        $newmeetingid = sqlQuery("select DOB from patient_data where pid = ?", [$this->session->get('pid')]);
-        return md5($newmeetingid['DOB'] . $this->session->get('pid'));
+        return bin2hex(random_bytes(16));
     }
 
     public function getPatientInfo(): bool|array|null

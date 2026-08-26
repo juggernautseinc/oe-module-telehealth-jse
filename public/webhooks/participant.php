@@ -127,52 +127,58 @@ try {
  * @param SystemLogger $logger Logger instance
  * @return bool Whether the signature is valid
  */
-function verifyWebhookSignature($payload, $logger) {
-    // Get headers
-    $headers = getallheaders();
-    $signature = $headers['X-Webhook-Signature'] ?? '';
-    $timestamp = $headers['X-Webhook-Timestamp'] ?? '';
-    
-    // Log the received signature data
-    $logger->debug("Webhook signature verification", [
-        'signature' => $signature,
-        'timestamp' => $timestamp
-    ]);
-    
-    // If signature or timestamp is missing, fail verification in production
-    if (empty($signature) || empty($timestamp)) {
-        // In development, you might want to bypass this check
-        if (!empty($_SERVER['HTTP_HOST']) && strpos($_SERVER['HTTP_HOST'], 'localhost') !== false) {
-            $logger->warning("Bypassing signature check in development environment");
-            return true;
-        }
+function verifyWebhookSignature($payload, $logger)
+{
+    $headers = function_exists('getallheaders') ? getallheaders() : [];
+    $headers = array_change_key_case($headers ?: [], CASE_LOWER);
+    $signature = (string) ($headers['x-webhook-signature'] ?? '');
+    $timestamp = (string) ($headers['x-webhook-timestamp'] ?? '');
+
+    // Fail closed: missing headers (H2/H3 — no Host-header localhost bypass).
+    if ($signature === '' || $timestamp === '') {
+        $logger->warning('Webhook signature or timestamp header missing');
         return false;
     }
-    
-    // Get the webhook secret from module settings
-    $moduleSettings = new ModuleSettings();
-    $webhookSecret = $moduleSettings->getWebhookSecret();
-    
-    if (empty($webhookSecret)) {
-        $logger->warning("Webhook secret not configured, skipping signature verification");
-        return true; // Skip verification if no secret is set
+
+    // Reject replayed / skewed events (M2): 5 minute window.
+    if (!ctype_digit($timestamp) && !preg_match('/^\d+(\.\d+)?$/', $timestamp)) {
+        $logger->warning('Webhook timestamp is not numeric');
+        return false;
     }
-    
-    // Create the signature base string
+    $skew = abs(time() - (int) $timestamp);
+    if ($skew > 300) {
+        $logger->warning('Webhook timestamp outside allowed skew window', [
+            'skew_seconds' => $skew,
+        ]);
+        return false;
+    }
+
+    $moduleSettings = new ModuleSettings();
+    $webhookSecret = trim((string) $moduleSettings->getWebhookSecret());
+
+    if ($webhookSecret === '') {
+        $logger->error('Webhook secret not configured; rejecting request (fail closed)');
+        return false;
+    }
+
+    // Optional local-only bypass via server env (never HTTP_HOST).
+    $appEnv = strtolower(trim((string) (getenv('OE_TELEHEALTH_WEBHOOK_DEV_BYPASS') ?: '')));
+    if ($appEnv === '1' || $appEnv === 'true') {
+        $logger->warning('Webhook signature bypass enabled via OE_TELEHEALTH_WEBHOOK_DEV_BYPASS');
+        return true;
+    }
+
     $signatureBaseString = $timestamp . '.' . $payload;
-    
-    // Calculate expected signature
     $expectedSignature = hash_hmac('sha256', $signatureBaseString, $webhookSecret);
-    
-    // Compare signatures
     $isValid = hash_equals($expectedSignature, $signature);
-    
+
     if (!$isValid) {
-        $logger->error("Webhook signature verification failed", [
-            'expected' => $expectedSignature,
-            'received' => $signature
+        // Do not log expected HMAC (M3).
+        $logger->error('Webhook signature verification failed', [
+            'received_present' => $signature !== '',
+            'timestamp_present' => $timestamp !== '',
         ]);
     }
-    
+
     return $isValid;
 }

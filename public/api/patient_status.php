@@ -11,10 +11,11 @@
 
 require_once dirname(__FILE__, 6) . "/globals.php";
 
-use OpenEMR\Common\Csrf\CsrfUtils;
 use OpenEMR\Common\Logging\SystemLogger;
 use OpenEMR\Common\Acl\AclMain;
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\Controller\Provider;
+
+header('Content-Type: application/json; charset=utf-8');
 
 // Create logger instance
 $logger = new SystemLogger();

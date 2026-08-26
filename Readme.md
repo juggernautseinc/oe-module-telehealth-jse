@@ -24,7 +24,69 @@ options.
 - Patient presence tracking for waiting-room status
 - Session recording download via 8x8 webhook (optional)
 - **Patient invites (baseline):** copy meeting link + email via OpenEMR SMTP
+- **Flow Board camera icons:** front desk queues telehealth invites; blue/green status
 - **Patient invites (upgrade):** SMS when a compatible texting module is installed
+
+
+## System architecture
+
+This module is **not** an 8x8 media proxy. Video/audio and Jitsi signaling go
+**browser ↔ 8x8 JaaS (`8x8.vc`)**. MHDC is a **control plane** for licensing,
+Stripe, and hosted JWT minting only.
+
+```text
+┌──────────────────────┐     HTTPS API      ┌──────────────────────────┐
+│  OpenEMR + module    │ ─────────────────► │  MHDC control plane      │
+│  (clinic server)     │  license/status/   │  app.myhealthdataconnect │
+│                      │  checkout/portal/  │  .com                    │
+│  - paywall UI        │  meetings/token    │  - Stripe secret key     │
+│  - soft meeting gate │ ◄───────────────── │  - JaaS private key      │
+│  - email_queue invite│   jwt, app_id,     │  - telehealth_licenses   │
+│  - Flow Board camera │   status JSON      │  - webhooks from Stripe  │
+└──────────┬───────────┘                    └────────────┬─────────────┘
+           │                                             │
+           │ loads external_api.js + JWT                 │ Stripe API
+           │ JitsiMeetExternalAPI("8x8.vc", …)           ▼
+           ▼                                    ┌──────────────────┐
+┌──────────────────────┐                        │     Stripe       │
+│  Patient / provider  │   WebRTC / JaaS media  │  Checkout/Portal │
+│  browser             │ ─────────────────────► │  Subscriptions   │
+│                      │         8x8.vc         └──────────────────┘
+└──────────────────────┘
+```
+
+### Traffic paths (what talks to what)
+
+| From | To | Purpose | Carries media? |
+|------|-----|---------|----------------|
+| OpenEMR module | MHDC | Checkout start, license status, billing portal, JWT mint | No |
+| MHDC | Stripe | Create Checkout, portal, retrieve subscription | No |
+| Stripe | MHDC webhook | Bind `install_uuid` ↔ customer/subscription | No |
+| OpenEMR module | OpenEMR `email_queue` / SMTP | Queue patient invite email | No |
+| Browser | `https://8x8.vc/{appId}/external_api.js` | Load JaaS client | No (script) |
+| Browser | `8x8.vc` via `JitsiMeetExternalAPI` | Meeting room (A/V, chat, signaling) | **Yes** |
+
+### Hosted vs local JaaS credentials
+
+| Mode | JWT signed by | Private key location | Browser still uses |
+|------|---------------|----------------------|--------------------|
+| `hosted` (default) | MHDC `meetings/token` | MHDC env only | Direct `8x8.vc` |
+| `local` | OpenEMR `JavaWebToken` | Module DB/env on clinic | Direct `8x8.vc` |
+
+In both modes the **meeting is not proxied through MHDC or OpenEMR**.
+
+### Runtime components inside the module
+
+| Component | Role |
+|-----------|------|
+| `moduleConfig.php` / `public/settings.php` | Paywall + module settings UI |
+| `LicenseService` + `MhdcClient` | License cache, MHDC HTTP |
+| `JavaWebToken` | Hosted mint client or local RS256 sign |
+| `public/index.php` | Provider meeting + optional invite queue |
+| `public/patient.php` | Patient join page |
+| `PatientInviteService` | Trusted email gate + `email_queue` invites |
+| Flow Board JS (`patient_tracker_button.js`) | Camera icon queue/status |
+| `module_oe_telehealth_*` tables | Settings, presence, recordings |
 
 ## Patient contact: SMTP (required baseline) and texting (feature upgrade)
 
@@ -101,7 +163,7 @@ Checkout Session through MHDC so:
 
 Stripe **secret keys and card data never enter OpenEMR**.
 
-### Architecture
+### Paywall sequence (detail)
 
 ```text
 Admin (Module Manager gear iframe OR Modules menu)
@@ -123,7 +185,8 @@ Provider/patient meeting launch (hosted mode)
   → Module POST MHDC /api/telehealth/v1/meetings/token
        (install_uuid, room, user, moderator, features)
   → MHDC re-checks license, signs JaaS JWT with vaulted master key
-  → Module loads 8x8.vc iframe with jwt + namespaced room
+  → Module page loads https://8x8.vc/{appId}/external_api.js
+  → Browser JitsiMeetExternalAPI("8x8.vc") uses jwt (media NOT via MHDC)
 ```
 
 Components:
@@ -303,11 +366,75 @@ appointments. Existing rows are not duplicated.
 
 ### Network / URL requirements
 
-- OpenEMR must reach MHDC over HTTPS (`OE_TELEHEALTH_MHDC_BASE_URL` if not default).
+- OpenEMR server must reach MHDC over HTTPS (`OE_TELEHEALTH_MHDC_BASE_URL` if not
+  default `https://app.myhealthdataconnect.com`).
+- Provider and patient **browsers** must reach `https://8x8.vc` (and related 8x8
+  media endpoints). Blocked outbound 8x8 traffic breaks meetings even if MHDC works.
+- MHDC must reach Stripe API and receive Stripe webhooks.
 - Stripe Checkout **success/cancel** URLs must be absolute (`http(s)://host/...`).
 - Checkout/portal open in a **new browser window** (iframe blocked by Stripe).
 - Success/cancel pages are **standalone** and do not restore the OpenEMR session;
   admins refresh status in the original window.
+- Flow Board camera scripts load from the module `public/js/` path under the same
+  host as OpenEMR (correct webroot; avoid double-prefix like `/openemr/openemr/...`).
+
+
+## Deployment requirements
+
+### Clinic OpenEMR host
+
+| Requirement | Notes |
+|-------------|--------|
+| OpenEMR | Compatible with module target (PHP 7.4+ / project standard for this branch) |
+| Module path | `interface/modules/custom_modules/oe-telehealth-8x8-jitsi/` |
+| Module enable | Register → Install/Upgrade SQL → Enable in Module Manager |
+| SQL version | **1.4.0+** (`version.php` / Upgrade SQL) |
+| ACL | Settings: `admin/super`; Flow Board invite APIs: `patients/appt` or admin |
+| SMTP | Required for email invites; clinic owns deliverability |
+| Email background service | Must process `email_queue` or invites stay `sent=0` |
+| Outbound HTTPS to MHDC | From PHP (status, checkout, JWT mint) |
+| Browser access to 8x8 | Users need `8x8.vc` (not proxied) |
+| Secrets on clinic | MHDC API key only (env or `config/mhdc.local.php`); never Stripe/JaaS master PEM in hosted mode |
+
+Optional clinic pieces:
+
+- Texting module for SMS invites  
+- 8x8 recording webhook URL + secret if recording enabled  
+- `credential_mode=local` only for air-gapped/dev with local JaaS keys  
+
+### MHDC vendor host
+
+| Requirement | Notes |
+|-------------|--------|
+| App deploy | e.g. `app.myhealthdataconnect.com` with telehealth routes |
+| Env | `STRIPE_SECRET_KEY`, `TELEHEALTH_STRIPE_PRODUCT_ID`, `TELEHEALTH_STRIPE_PRICE_ID`, `TELEHEALTH_API_KEY`, `JAAS_APP_ID`, `JAAS_API_KEY`, `JAAS_PRIVATE_KEY` |
+| Stripe webhook | Endpoint must update `telehealth_licenses` from subscription lifecycle events |
+| HTTPS | Public TLS for clinic module callbacks and Checkout return flows |
+| No media proxy | Do not route WebRTC through MHDC |
+
+### Deploy checklist (clinic)
+
+1. Copy/update module files into `custom_modules/oe-telehealth-8x8-jitsi/`.
+2. Run **Install SQL** or **Upgrade SQL** to current version.
+3. Set `OE_TELEHEALTH_MHDC_API_KEY` (and base URL if non-default).
+4. Configure OpenEMR SMTP; confirm settings page shows SMTP configured.
+5. Confirm email background service is active.
+6. Open Telehealth Settings → complete Checkout trial → **Refresh status**.
+7. Smoke: Flow Board camera queues invite; Direct Telehealth opens `8x8.vc`; patient link joins same room.
+
+### Deploy checklist (MHDC)
+
+1. Deploy license + `meetings/token` code and DI routes.
+2. Set Stripe + `TELEHEALTH_*` + `JAAS_*` in env (PEM may use `\n` escapes).
+3. Confirm Stripe webhook signing secret and handlers for checkout/subscription events.
+4. Smoke: `POST .../license/checkout/start`, `GET .../license/status`, `POST .../meetings/token` with API key (expect 200 when licensed and JAAS configured).
+
+### Security boundaries
+
+- **In OpenEMR:** license cache, billing profile fields, optional local JaaS keys (encrypted), invite queue content (meeting URL + marker).  
+- **Never in OpenEMR (hosted):** Stripe secret, card data, master JaaS private key.  
+- **In browser:** short-lived JWT and direct 8x8 session (treat as sensitive; HTTPS site recommended).  
+- **PHI:** do not send patient identifiers to MHDC beyond install binding metadata required for licensing; invite email stays on clinic mail path.
 
 ## Database migration (settings storage)
 
@@ -365,8 +492,10 @@ Runtime overrides (mainly local/dev or host secrets):
 - `OE_TELEHEALTH_MHDC_API_KEY`
 - `OE_TELEHEALTH_SHOW_LOCAL_CREDENTIALS=1` — show local JaaS key fields in UI
 
-Docker/dev may also use gitignored `config/mhdc.local.php` for MHDC API base URL
-and key. Prefer real environment secrets in production.
+Docker/dev may also use gitignored `config/mhdc.local.php` for MHDC **base URL only**.
+Copy `config/mhdc.local.php.example` if needed. **Never store a live API key in that file** —
+use `OE_TELEHEALTH_MHDC_API_KEY` (and MHDC `TELEHEALTH_API_KEY`) as environment variables only.
+Rotate the shared key if it was ever written to disk or shared in chat/logs.
 
 ### Uninstall cleanup
 
@@ -490,9 +619,53 @@ WHERE mod_directory = 'oe-telehealth-8x8-jitsi';
 - Meetings stay locked for `unconfigured`, `checkout_pending`, `inactive`,
   `canceled`, `past_due`, or stale/failed status checks.
 
+
+## Flow Board invite cameras (front desk)
+
+Front desk staff send the patient meeting link **before** the provider opens the chart.
+
+### Behavior
+- On **Flow Board** (`patient_tracker.php`), telehealth visit rows get a **camera icon**.
+- **Blue camera** = no invite yet. Click queues an invite email immediately (if the patient has trusted/direct email).
+- **Green camera** = invite already queued or sent. Tooltip shows queue time and whether it has been sent.
+- Invites go into OpenEMR `email_queue` via `MyMailer::emailServiceQueue()` (background email service delivers).
+- Duplicate prevention is per **patient + meeting room** (`md5(pid + "telehealth_room")`) using a marker in the queue body:
+  `[telehealth-invite pid={pid} room={local_room}]`.
+
+### Dashboard Direct Telehealth
+- Opens the provider meeting.
+- Queues email **only if** this patient/meeting has no invite yet.
+- Button turns **green** when the patient is waiting in the room (presence poll).
+
+### APIs
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/public/api/invite.php?pid=` | Invite status + patient waiting |
+| POST | `/public/api/invite.php` | Queue invite if needed (`pid`, CSRF) |
+| GET | `/public/api/invite_status_batch.php?pids=1,2` | Batch status for Flow Board icons |
+
+### Staff prerequisites
+- Patient chart must have **Direct/trusted email** (`email_direct`) or standard `email`.
+- OpenEMR SMTP must be configured and the email background service must process `email_queue`.
+- Telehealth subscription/trial must be active.
+
 ## Isolated tests
 
-From the OpenEMR project root (when the suite is present):
+Module-local tests (no full OpenEMR bootstrap required for unit/contract checks):
+
+```bash
+# from module root
+./tests/run.sh
+# or individually
+php tests/unit/PatientInviteLogicTest.php
+php tests/unit/InviteApiContractTest.php
+node tests/js/flowboard_invite_helpers.test.js
+```
+
+These cover invite double-send guards, API response contracts, and Flow Board
+camera color/tooltip/queue-click helpers.
+
+From an OpenEMR project root (when a suite is present):
 
 ```bash
 php /path/to/phpunit -c phpunit-isolated.xml

@@ -84,7 +84,9 @@ class Provider
     public function getPatientPresenceStatus(string $roomId): ?array
     {
         try {
-            $sql = "SELECT * FROM module_oe_telehealth_patient_presence WHERE room_id = ?";
+            $sql = "SELECT id, room_id, patient_name, patient_pid, patient_phone, is_present,
+                           link_sent_by, link_sent_at, created_at, last_updated
+                    FROM module_oe_telehealth_patient_presence WHERE room_id = ?";
             $result = QueryUtils::fetchRecords($sql, [$roomId]);
 
             return $result[0] ?? null;
@@ -108,7 +110,9 @@ class Provider
     public function getAllActiveRoomsWithPresence(int $minutesThreshold = 30): array
     {
         try {
-            $sql = "SELECT * FROM module_oe_telehealth_patient_presence
+            $sql = "SELECT id, room_id, patient_name, patient_pid, patient_phone, is_present,
+                           link_sent_by, link_sent_at, created_at, last_updated
+                    FROM module_oe_telehealth_patient_presence
                    WHERE last_updated >= DATE_SUB(NOW(), INTERVAL ? MINUTE)
                    ORDER BY last_updated DESC";
 

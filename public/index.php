@@ -18,16 +18,20 @@ use Juggernaut\Modules\OeTelehealth8x8Jitsi\BuildRoom;
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\TextPatientMeetingLink;
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\Controller\Provider;
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\Service\LicenseService;
+use Juggernaut\Modules\OeTelehealth8x8Jitsi\Service\PatientInviteService;
+use Juggernaut\Modules\OeTelehealth8x8Jitsi\Exception\TelehealthPatientInviteException;
 use OpenEMR\Core\OEGlobalsBag;
 use OpenEMR\Common\Session\SessionWrapperFactory;
-
-$ignoreAuth = true;
-$sessionAllowWrite = true;
-global $ignoreAuth;
 
 $session = SessionWrapperFactory::getInstance()->getActiveSession();
 $globals = OEGlobalsBag::getInstance();
 $authUserId = $session->get('authUserID');
+
+// Provider meeting launch requires an authenticated OpenEMR session (C1).
+if (empty($authUserId)) {
+    http_response_code(401);
+    die(text(xl('You must be logged in to start a telehealth meeting.')));
+}
 
 $licenseService = new LicenseService();
 if (!$licenseService->isMeetingAllowed()) {
@@ -49,43 +53,49 @@ try {
 // Deferred until after $details/$p_room are known.
 $details = [];
 
-if (!empty($authUserId)) {
-    // Check if we're connecting to a specific patient
-    if (!empty($_GET['patient_id'])) {
-        // Generate the same room ID that would have been sent to the patient
-        // This ensures the provider joins the exact same room as the patient
-        $p_room = md5($_GET['patient_id'] . 'telehealth_room');
-    } else {
-        // If no specific patient is specified, use the old behavior
-        // Check if there are any active rooms with patients waiting
-        $providerController = new Provider();
-        $activeRooms = $providerController->getAllActiveRoomsWithPresence();
-        
-        if (!empty($activeRooms) && isset($activeRooms[0]['room_id']) && $activeRooms[0]['is_present'] == 1) {
-            // Use the most recent room where a patient is waiting
-            $p_room = $activeRooms[0]['room_id'];
-        } else {
-            // No active rooms with patients, create a new room
-            $p_room = $room->createMeetingId();
-        }
+$inviteService = new PatientInviteService();
+$patientInvite = null;
+$patientIdForInvite = 0;
+$ismoderator = true;
+
+// Check if we're connecting to a specific patient
+if (!empty($_GET['patient_id'])) {
+    $patientIdForInvite = (int) $_GET['patient_id'];
+    // Hard stop: trusted/direct email (or standard email) must exist before launch.
+    try {
+        $patientInvite = $inviteService->requireInviteEmail($patientIdForInvite);
+    } catch (TelehealthPatientInviteException $e) {
+        http_response_code(400);
+        die(text($e->getMessage()));
     }
-    
-    $fetchProvider = new BuildProviderProfile();
-    $details = $fetchProvider->providerFetchDetails();
-    $ismoderator = true;
-    if (!is_array($details)) {
-        die("Something went wrong with provider add email address in the address book * " . $authUserId);
-    } elseif (empty($details['email'])) {
-	die("Provider email is missing!");
-    }
-} elseif (!empty($_GET['moderator'])) {
-    $ismoderator = true;
-    $details['email'] = $_POST['email'];
-    $details['fname'] = $_POST['fname'];
-    $details['lname'] = $_POST['lname'];
-    $p_room = $_POST['cellphone'];
+
+    // Random DB-backed room token shared with the patient invite link (H1).
+    $p_room = $inviteService->getOrCreateRoomToken($patientIdForInvite);
 } else {
-    die("Something went wrong with provider add email address in the address book - " . $authUserId);
+    // If no specific patient is specified, use the old behavior
+    // Check if there are any active rooms with patients waiting
+    $providerController = new Provider();
+    $activeRooms = $providerController->getAllActiveRoomsWithPresence();
+
+    if (!empty($activeRooms) && isset($activeRooms[0]['room_id']) && $activeRooms[0]['is_present'] == 1) {
+        // Use the most recent room where a patient is waiting
+        $p_room = $activeRooms[0]['room_id'];
+    } else {
+        // No active rooms with patients, create a new room
+        $p_room = $room->createMeetingId();
+    }
+}
+
+$fetchProvider = new BuildProviderProfile();
+$details = $fetchProvider->providerFetchDetails();
+if (!is_array($details)) {
+    error_log('Telehealth provider profile missing for authUserID=' . $authUserId);
+    http_response_code(500);
+    die(text(xl('Unable to start telehealth. Add your email address in the address book and try again.')));
+}
+if (empty($details['email'])) {
+    http_response_code(400);
+    die(text(xl('Provider email is missing. Add your email address in the address book before starting telehealth.')));
 }
 
 $username = $details['fname'] . " " . $details['lname'];
@@ -104,6 +114,32 @@ try {
 } catch (\Throwable $e) {
     error_log('Telehealth JWT mint failed: ' . $e->getMessage());
     die(text(xl('Unable to start telehealth session. Hosted credentials may be missing or the license service is unreachable. Ask an administrator to check 8x8 Telehealth Settings.')));
+}
+
+// Queue patient invite only if not already queued/sent for this patient+meeting.
+$inviteQueuedNotice = '';
+if (is_array($patientInvite) && $patientIdForInvite > 0) {
+    try {
+        $inviteResult = $inviteService->queueInviteIfNeeded($patientIdForInvite, $meetingRoom);
+        if (!empty($inviteResult['queued_now'])) {
+            $inviteQueuedNotice = xl('Telehealth invite was placed in the email queue for') . ' ' . $patientInvite['invite_email'];
+            error_log('Telehealth invite queued for pid=' . $patientIdForInvite . ' to=' . $patientInvite['invite_email']);
+        } else {
+            $st = $inviteResult['status'] ?? [];
+            $when = (string) ($st['datetime_queued'] ?? '');
+            $state = !empty($st['sent']) ? xl('sent') : xl('already queued');
+            $inviteQueuedNotice = xl('Telehealth invite was') . ' ' . $state
+                . ($when !== '' ? (' (' . $when . ')') : '')
+                . ' — ' . xl('not sending again');
+        }
+    } catch (TelehealthPatientInviteException $e) {
+        http_response_code(400);
+        die(text($e->getMessage()));
+    } catch (\Throwable $e) {
+        error_log('Telehealth invite queue failed: ' . $e->getMessage());
+        http_response_code(500);
+        die(text(xl('Unable to queue the patient telehealth email invite. Check SMTP/email queue configuration.')));
+    }
 }
 
 ?>
@@ -128,5 +164,13 @@ try {
 	}
     </script>
 </head>
-<body><div id="jaas-container"></div></body>
+<body>
+<?php if (!empty($inviteQueuedNotice)) { ?>
+<div style="position:fixed;z-index:9999;top:0;left:0;right:0;background:#198754;color:#fff;padding:8px 12px;font:14px/1.4 system-ui,sans-serif;">
+    <?php echo text($inviteQueuedNotice); ?>
+</div>
+<div style="height:40px;"></div>
+<?php } ?>
+<div id="jaas-container"></div>
+</body>
 </html>

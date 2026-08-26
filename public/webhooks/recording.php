@@ -73,24 +73,47 @@ function verifyWebhookSignature(string $payload, SystemLogger $logger): bool
 {
     $headers = function_exists('getallheaders') ? getallheaders() : [];
     $headers = array_change_key_case($headers ?: [], CASE_LOWER);
-    $signature = $headers['x-webhook-signature'] ?? '';
-    $timestamp = $headers['x-webhook-timestamp'] ?? '';
+    $signature = (string) ($headers['x-webhook-signature'] ?? '');
+    $timestamp = (string) ($headers['x-webhook-timestamp'] ?? '');
 
     if ($signature === '' || $timestamp === '') {
-        if (!empty($_SERVER['HTTP_HOST']) && str_contains((string) $_SERVER['HTTP_HOST'], 'localhost')) {
-            $logger->warning('Bypassing recording webhook signature check in development environment');
-            return true;
-        }
+        $logger->warning('Recording webhook signature or timestamp header missing');
+        return false;
+    }
+
+    if (!ctype_digit($timestamp) && !preg_match('/^\d+(\.\d+)?$/', $timestamp)) {
+        $logger->warning('Recording webhook timestamp is not numeric');
+        return false;
+    }
+    $skew = abs(time() - (int) $timestamp);
+    if ($skew > 300) {
+        $logger->warning('Recording webhook timestamp outside allowed skew window', [
+            'skew_seconds' => $skew,
+        ]);
         return false;
     }
 
     $moduleSettings = new ModuleSettings();
-    $webhookSecret = $moduleSettings->getWebhookSecret();
+    $webhookSecret = trim((string) $moduleSettings->getWebhookSecret());
     if ($webhookSecret === '') {
-        $logger->warning('Webhook secret not configured, skipping recording signature verification');
+        $logger->error('Webhook secret not configured; rejecting recording webhook (fail closed)');
+        return false;
+    }
+
+    $appEnv = strtolower(trim((string) (getenv('OE_TELEHEALTH_WEBHOOK_DEV_BYPASS') ?: '')));
+    if ($appEnv === '1' || $appEnv === 'true') {
+        $logger->warning('Recording webhook signature bypass enabled via OE_TELEHEALTH_WEBHOOK_DEV_BYPASS');
         return true;
     }
 
     $expectedSignature = hash_hmac('sha256', $timestamp . '.' . $payload, $webhookSecret);
-    return hash_equals($expectedSignature, $signature);
+    $isValid = hash_equals($expectedSignature, $signature);
+    if (!$isValid) {
+        $logger->error('Recording webhook signature verification failed', [
+            'received_present' => $signature !== '',
+            'timestamp_present' => $timestamp !== '',
+        ]);
+    }
+
+    return $isValid;
 }

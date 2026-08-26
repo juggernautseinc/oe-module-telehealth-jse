@@ -1,149 +1,330 @@
 /**
- * Patient Tracker Telehealth Alert Button Script
- * 
- * This script injects telehealth alert buttons into the patient tracker page
- * for patients with telehealth appointments. When clicked, it sends a text
- * message to the patient indicating the doctor will be with them soon.
- * 
- * @package OpenEMR
- * @author Sherwin Gaddis <sherwingaddis@gmail.com>
- * @license All rights reserved
+ * Flow Board telehealth camera icons.
+ *
+ * Blue camera  = no invite yet (click queues email)
+ * Green camera = invite already queued or sent
+ * Tooltip      = queue time + sent/not sent
+ *
+ * Scripts are injected in <head> via ScriptFilterEvent before the Flow Board
+ * table is AJAX-rendered, so we observe DOM mutations and re-hook drawTable.
  */
+(function () {
+    const H = (typeof TelehealthFlowboardHelpers !== 'undefined') ? TelehealthFlowboardHelpers : null;
 
-document.addEventListener('DOMContentLoaded', function() {
-    // Initial run after a short delay to let the table load
-    setTimeout(function() {
-        initTelehealthButtons();
-    }, 1000);
-    
-    // Set up hooks for table refresh functions
-    setupFunctionHooks();
-});
-
-/**
- * Set up function hooks for patient tracker page functions
- */
-function setupFunctionHooks() {
-    // Hook into refreshMe if it exists
-    if (typeof window.refreshMe === 'function') {
-        window.originalRefreshMe = window.refreshMe;
-        window.refreshMe = function(fromTimer) {
-            window.originalRefreshMe(fromTimer);
-            setTimeout(function() {
-                initTelehealthButtons();
-            }, 1000);
-        };
-    }
-    
-    // Hook into drawTable if it exists
-    if (typeof window.drawTable === 'function') {
-        window.originalDrawTable = window.drawTable;
-        window.drawTable = function(data) {
-            window.originalDrawTable(data);
-            setTimeout(function() {
-                initTelehealthButtons();
-            }, 500);
-        };
-    }
-}
-
-/**
- * Initialize telehealth buttons on all tables
- */
-function initTelehealthButtons() {
-    // Try different table selectors to ensure we find the right one
-    const tables = document.querySelectorAll('table');
-    tables.forEach(function(table) {
-        addAlertButtons(table);
-    });
-}
-
-/**
- * Process all rows in a table and add alert buttons where needed
- * @param {HTMLElement} table The table to process
- */
-function addAlertButtons(table) {
-    // Find all rows in the table
-    const rows = table.querySelectorAll('tr');
-    
-    // Process each row
-    rows.forEach(function(row) {
-        // Skip header rows
-        if (row.parentNode.tagName === 'THEAD') {
-            return;
-        }
-        
-        // Skip if button already exists in this row
-        if (row.querySelector('.telehealth-alert-button')) {
-            return;
-        }
-        
-        // Check for telehealth appointment
-        let visitTypeFound = false;
-        const cells = row.querySelectorAll('td');
-        
-        // Skip if row has no cells
-        if (cells.length === 0) {
-            return;
-        }
-        
-        // First check the data-apptcatname attribute
-        const categoryName = row.getAttribute('data-apptcatname');
-        if (categoryName && categoryName.toLowerCase().includes('telehealth')) {
-            visitTypeFound = true;
-        }
-        
-        // Also check cell content as fallback
-        if (!visitTypeFound) {
-            cells.forEach(function(cell, cellIdx) {
-                if (cell.textContent && cell.textContent.toLowerCase().includes('telehealth')) {
-                    visitTypeFound = true;
+    function moduleBase() {
+        // Resolve module root from this script's path. Must index pathname only
+        // (not full URL), otherwise invite API URLs become 404s.
+        const marker = '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/';
+        const scripts = document.getElementsByTagName('script');
+        for (let i = 0; i < scripts.length; i++) {
+            const src = scripts[i].src || '';
+            if (!src) {
+                continue;
+            }
+            try {
+                const pathname = new URL(src, window.location.origin).pathname;
+                const idx = pathname.indexOf(marker);
+                if (idx >= 0) {
+                    // Keep trailing module folder, drop anything after it (e.g. /public/js/...)
+                    return pathname.substring(0, idx + marker.length - 1);
                 }
-            });
-        }
-        
-        if (visitTypeFound) {
-            // Get the patient ID from the first cell
-            const pidCell = cells[0];
-            if (pidCell) {
-                const pid = pidCell.textContent.trim();
-                
-                // Patient name should be in the 3rd cell (index 2)
-                const patientCell = cells.length > 2 ? cells[2] : null;
-                if (patientCell) {
-                    // Create a button for sending alerts
-                    const button = document.createElement('button');
-                    button.type = 'button';
-                    button.className = 'btn btn-sm btn-info ml-2 telehealth-alert-button';
-                    button.title = 'Send telehealth alert to patient';
-                    button.innerHTML = '<i class="fa fa-bell"></i> Alert';
-                    button.addEventListener('click', function(e) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        sendPatientAlert(pid);
-                    });
-                    
-                    // Append button to patient cell
-                    patientCell.appendChild(button);
+            } catch (e) {
+                const idx = src.indexOf(marker);
+                if (idx >= 0) {
+                    return marker.slice(0, -1);
                 }
             }
         }
-    });
-}
+        return '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi';
+    }
 
-/**
- * Opens a dialog to send alert message to patient
- * @param {string} pid Patient ID
- */
-function sendPatientAlert(pid) {
-    let btnClose = xl('Close');
-    let title = xl('Tele-Health Meeting Alert');
-    let url = top.webroot_url + '/interface/modules/custom_modules/text-messaging-app/public/index.php/texting/sendPatientAlert/' + pid;
+    const BASE = moduleBase();
+    const BATCH_URL = BASE + '/public/api/invite_status_batch.php';
+    const INVITE_URL = BASE + '/public/api/invite.php';
 
-    // Use the dlgopen function to open a modal dialog
-    dlgopen(url, '', 'modal-md', 400, '', title, {
-        buttons: [
-            {text: btnClose, close: true, style: 'secondary btn-sm'}
-        ]
-    });
-}
+    let refreshTimer = null;
+    let hooked = false;
+
+    function csrfToken() {
+        const candidates = [];
+        try {
+            if (typeof top !== 'undefined' && top.csrf_token_js) {
+                candidates.push(top.csrf_token_js);
+            }
+        } catch (e) {}
+        if (typeof window.csrf_token_js === 'string' && window.csrf_token_js) {
+            candidates.push(window.csrf_token_js);
+        }
+        document.querySelectorAll('input[name="csrf_token_form"]').forEach((el) => {
+            if (el && el.value) {
+                candidates.push(el.value);
+            }
+        });
+        // parent/opener frames sometimes hold the token
+        try {
+            if (window.parent && window.parent !== window && window.parent.csrf_token_js) {
+                candidates.push(window.parent.csrf_token_js);
+            }
+        } catch (e) {}
+        for (let i = 0; i < candidates.length; i++) {
+            if (typeof candidates[i] === 'string' && candidates[i].length > 0) {
+                return candidates[i];
+            }
+        }
+        return '';
+    }
+
+    function isTelehealthRow(row) {
+        let textHit = false;
+        row.querySelectorAll('td').forEach((td) => {
+            const txt = (td.textContent || '');
+            if (H ? H.isTelehealthVisitText(txt) : txt.toLowerCase().includes('telehealth')) {
+                textHit = true;
+            }
+        });
+        return textHit;
+    }
+
+    function buildTooltip(invite) {
+        if (H) {
+            return H.buildInviteTooltip(invite);
+        }
+        if (!invite || !invite.invited) {
+            return 'Click to queue telehealth invite email';
+        }
+        const queuedAt = invite.datetime_queued || 'unknown';
+        if (invite.sent) {
+            return 'Invite sent at ' + (invite.datetime_sent || queuedAt) + ' (queued ' + queuedAt + ')';
+        }
+        return 'Invite queued at ' + queuedAt + ' (not sent yet)';
+    }
+
+    function paintButton(btn, invite) {
+        const state = H
+            ? H.cameraButtonState(invite)
+            : {
+                invited: !!(invite && invite.invited),
+                colorClass: invite && invite.invited ? 'btn-success' : 'btn-primary',
+                title: buildTooltip(invite),
+                dataInvited: invite && invite.invited ? '1' : '0',
+                dataSent: invite && invite.sent ? '1' : '0',
+            };
+        btn.classList.remove('btn-primary', 'btn-success', 'btn-danger', 'btn-info', 'btn-secondary');
+        btn.classList.add(state.colorClass);
+        btn.setAttribute('title', state.title);
+        btn.setAttribute('data-invited', state.dataInvited);
+        btn.setAttribute('data-sent', state.dataSent);
+        if (invite && invite.datetime_queued) {
+            btn.setAttribute('data-queued-at', invite.datetime_queued);
+        }
+    }
+
+    function ensureButton(row, pid) {
+        let btn = row.querySelector('.telehealth-camera-btn');
+        if (btn) {
+            return btn;
+        }
+
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-sm btn-primary ml-1 telehealth-camera-btn';
+        // Use both FA4 and FA5 classes + text fallback so icon is visible across themes.
+        btn.innerHTML = '<i class="fa fa-video-camera fa-video" aria-hidden="true"></i><span class="telehealth-cam-label"> cam</span>';
+        btn.style.whiteSpace = 'nowrap';
+        btn.setAttribute('aria-label', 'Telehealth invite');
+        btn.setAttribute('data-pid', String(pid));
+        btn.addEventListener('click', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+            queueInvite(btn, pid);
+        });
+
+        const cells = row.querySelectorAll('td');
+        // Patient column is typically index 1 when PID is shown.
+        let target = null;
+        if (cells.length > 1) {
+            target = cells[1];
+        } else if (cells.length > 0) {
+            target = cells[0];
+        } else {
+            target = row;
+        }
+        target.appendChild(btn);
+        return btn;
+    }
+
+    function collectTelehealthRows() {
+        const map = {};
+        const root = document.getElementById('flb_table') || document;
+        root.querySelectorAll('tr[data-pid]').forEach((row) => {
+            if (!isTelehealthRow(row)) {
+                return;
+            }
+            const pid = parseInt(row.getAttribute('data-pid') || '0', 10);
+            if (pid > 0) {
+                map[String(pid)] = row;
+            }
+        });
+        return map;
+    }
+
+    function refreshIcons() {
+        const rowsByPid = collectTelehealthRows();
+        const pids = Object.keys(rowsByPid);
+        if (!pids.length) {
+            return;
+        }
+
+        pids.forEach((pid) => {
+            ensureButton(rowsByPid[pid], parseInt(pid, 10));
+        });
+
+        if (typeof top !== 'undefined' && typeof top.restoreSession === 'function') {
+            top.restoreSession();
+        }
+
+        fetch(BATCH_URL + '?pids=' + encodeURIComponent(pids.join(',')), {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { Accept: 'application/json' },
+        })
+            .then((r) => r.json())
+            .then((data) => {
+                if (!data || data.status !== 'success' || !data.patients) {
+                    return;
+                }
+                Object.keys(data.patients).forEach((pidKey) => {
+                    const row = rowsByPid[pidKey];
+                    if (!row) {
+                        return;
+                    }
+                    const btn = ensureButton(row, parseInt(pidKey, 10));
+                    paintButton(btn, data.patients[pidKey].invite || null);
+                });
+            })
+            .catch((err) => console.error('Telehealth camera status failed', err));
+    }
+
+    function scheduleRefresh(delay) {
+        if (refreshTimer) {
+            clearTimeout(refreshTimer);
+        }
+        refreshTimer = setTimeout(function () {
+            refreshTimer = null;
+            refreshIcons();
+        }, typeof delay === 'number' ? delay : 300);
+    }
+
+    function queueInvite(btn, pid) {
+        const invitedAlready = btn.getAttribute('data-invited') === '1';
+        if (H ? !H.shouldQueueInviteOnClick({ invited: invitedAlready }) : invitedAlready) {
+            window.alert(btn.getAttribute('title') || 'Invite already queued or sent.');
+            return;
+        }
+
+        if (typeof top !== 'undefined' && typeof top.restoreSession === 'function') {
+            top.restoreSession();
+        }
+
+        const body = new URLSearchParams();
+        body.set('pid', String(pid));
+        body.set('csrf_token_form', csrfToken());
+
+        btn.disabled = true;
+        fetch(INVITE_URL, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+                Accept: 'application/json',
+                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+            },
+            body: body.toString(),
+        })
+            .then(async (r) => {
+                const data = await r.json().catch(() => ({}));
+                if (!r.ok) {
+                    throw new Error(data.message || ('HTTP ' + r.status));
+                }
+                return data;
+            })
+            .then((data) => {
+                paintButton(btn, data.invite || { invited: true, queued: true, sent: false, datetime_queued: 'just now' });
+                window.alert(data.message || 'Invite queued.');
+            })
+            .catch((err) => {
+                console.error(err);
+                window.alert(err.message || 'Unable to queue telehealth invite.');
+            })
+            .finally(() => {
+                btn.disabled = false;
+            });
+    }
+
+    function setupHooks() {
+        if (typeof window.refreshMe === 'function' && !window.__telehealthRefreshHooked) {
+            window.__telehealthRefreshHooked = true;
+            const original = window.refreshMe;
+            window.refreshMe = function (fromTimer) {
+                const ret = original.apply(this, arguments);
+                scheduleRefresh(800);
+                return ret;
+            };
+        }
+        if (typeof window.drawTable === 'function' && !window.__telehealthDrawHooked) {
+            window.__telehealthDrawHooked = true;
+            const originalDraw = window.drawTable;
+            window.drawTable = function (data) {
+                const ret = originalDraw.apply(this, arguments);
+                scheduleRefresh(200);
+                return ret;
+            };
+        }
+        if (typeof window.initTableButtons === 'function' && !window.__telehealthInitHooked) {
+            window.__telehealthInitHooked = true;
+            const originalInit = window.initTableButtons;
+            window.initTableButtons = function () {
+                const ret = originalInit.apply(this, arguments);
+                scheduleRefresh(100);
+                return ret;
+            };
+        }
+        hooked = window.__telehealthDrawHooked || window.__telehealthRefreshHooked;
+    }
+
+    function observeTable() {
+        const root = document.getElementById('flb_table') || document.body;
+        if (!root || root.__telehealthObserved) {
+            return;
+        }
+        root.__telehealthObserved = true;
+        const obs = new MutationObserver(function () {
+            setupHooks();
+            scheduleRefresh(150);
+        });
+        obs.observe(root, { childList: true, subtree: true });
+    }
+
+    function init() {
+        setupHooks();
+        observeTable();
+        scheduleRefresh(100);
+        // Keep trying briefly while Flow Board AJAX loads
+        let tries = 0;
+        const boot = setInterval(function () {
+            tries += 1;
+            setupHooks();
+            observeTable();
+            refreshIcons();
+            if (tries >= 20) {
+                clearInterval(boot);
+            }
+        }, 500);
+        setInterval(refreshIcons, 30000);
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', init);
+    } else {
+        init();
+    }
+})();
