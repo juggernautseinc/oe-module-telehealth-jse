@@ -105,6 +105,11 @@ class ModuleManagerListener extends AbstractModuleActionListener
 
     private function enable($modId, string $currentActionStatus): string
     {
+        try {
+            $this->ensureLicenseBackgroundService();
+        } catch (\Throwable $e) {
+            error_log('oe-module-telehealth-jse enable background service failed: ' . $e->getMessage());
+        }
         return $currentActionStatus;
     }
     /**
@@ -115,6 +120,14 @@ class ModuleManagerListener extends AbstractModuleActionListener
 
     private function disable($modId, string $currentActionStatus): string
     {
+        try {
+            QueryUtils::sqlStatementThrowException(
+                'UPDATE `background_services` SET `active` = 0 WHERE `name` = ?',
+                ['Telehealth_License_Refresh']
+            );
+        } catch (\Throwable $e) {
+            error_log('oe-module-telehealth-jse disable background service failed: ' . $e->getMessage());
+        }
         return $currentActionStatus;
     }
     /**
@@ -126,14 +139,50 @@ class ModuleManagerListener extends AbstractModuleActionListener
     private function unregister($modId, string $currentActionStatus): string
     {
         try {
+            QueryUtils::sqlStatementThrowException(
+                'DELETE FROM `background_services` WHERE `name` = ?',
+                ['Telehealth_License_Refresh']
+            );
             QueryUtils::sqlStatementThrowException('DROP TABLE IF EXISTS `module_oe_telehealth_patient_presence`');
             QueryUtils::sqlStatementThrowException('DROP TABLE IF EXISTS `module_oe_telehealth_recordings`');
+            QueryUtils::sqlStatementThrowException('DROP TABLE IF EXISTS `module_oe_telehealth_transcripts`');
+            QueryUtils::sqlStatementThrowException('DROP TABLE IF EXISTS `module_oe_telehealth_providers`');
             QueryUtils::sqlStatementThrowException('DROP TABLE IF EXISTS `module_oe_telehealth_8x8_jitsi`');
             return $currentActionStatus;
         } catch (\Throwable $throwable) {
-            error_log('oe-telehealth-8x8-jitsi unregister cleanup failed: ' . $throwable->getMessage());
+            error_log('oe-module-telehealth-jse unregister cleanup failed: ' . $throwable->getMessage());
             return 'Cleanup failed: ' . $throwable->getMessage();
         }
+    }
+
+    /**
+     * Ensure daily MHDC license refresh is registered and active.
+     */
+    private function ensureLicenseBackgroundService(): void
+    {
+        $existing = QueryUtils::querySingleRow(
+            'SELECT name FROM `background_services` WHERE `name` = ? LIMIT 1',
+            ['Telehealth_License_Refresh']
+        );
+        if (is_array($existing) && !empty($existing['name'])) {
+            QueryUtils::sqlStatementThrowException(
+                'UPDATE `background_services` SET `active` = 1, `execute_interval` = 1440 WHERE `name` = ?',
+                ['Telehealth_License_Refresh']
+            );
+            return;
+        }
+
+        QueryUtils::sqlStatementThrowException(
+            'INSERT INTO `background_services`
+                (`name`, `title`, `active`, `running`, `next_run`, `execute_interval`, `function`, `require_once`, `sort_order`)
+             VALUES (?, ?, 1, 0, NOW(), 1440, ?, ?, 120)',
+            [
+                'Telehealth_License_Refresh',
+                '8x8 Telehealth License Status Refresh',
+                'start_TelehealthLicenseRefresh',
+                '/interface/modules/custom_modules/oe-module-telehealth-jse/scripts/license_refresh_background.php',
+            ]
+        );
     }
     /**
      * @param $modId

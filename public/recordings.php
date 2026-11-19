@@ -17,7 +17,7 @@ use OpenEMR\Common\Csrf\CsrfUtils;
 use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\Common\Twig\TwigContainer;
 
-if (!AclMain::aclCheckCore('patients', 'docs') && !AclMain::aclCheckCore('admin', 'super')) {
+if (!AclMain::aclCheckCore('admin', 'super')) {
     AccessDeniedHelper::denyWithTemplate(
         'ACL check failed for telehealth recordings',
         xl('Telehealth Recordings')

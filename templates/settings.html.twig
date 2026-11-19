@@ -73,7 +73,7 @@
 <div class="row">
     <div class="col-12 col-xl-10">
         <div class="d-flex flex-wrap justify-content-between align-items-center mb-3">
-            <h2 class="mb-0">{{ '8x8 Telehealth Settings'|xlt }}</h2>
+            <h2 class="mb-0">{{ 'Telehealth Settings'|xlt }}</h2>
             <span class="badge badge-{{ badge }} bg-{{ badge }} th-status-pill">
                 {{ license.status_label|default(status)|text }}
             </span>
@@ -101,9 +101,12 @@
             <div class="card-body">
                 {% if not license.allowed %}
                     <div class="alert alert-warning th-lock-banner" role="alert">
-                        <strong>{{ 'Paywall active'|xlt }}</strong>
+                        <strong>{{ 'Account status'|xlt }}:</strong>
                         <div class="mt-1">
                             {{ 'Telehealth meetings are blocked until a free trial is started or a subscription is active. You can still edit module settings below.'|xlt }}
+                        </div>
+                        <div class="mt-2 small">
+                            {{ 'License status is checked automatically about once per day. After you update your payment method, click Refresh status below to unlock meetings immediately—you do not need to wait 24 hours or contact support.'|xlt }}
                         </div>
                     </div>
                 {% else %}
@@ -175,6 +178,19 @@
                 {% elseif status == 'checkout_pending' %}
                     <div class="alert alert-info" role="alert">
                         {{ 'Checkout was started but not finished, or the webhook has not confirmed the trial yet. Complete Stripe Checkout, then click Refresh status.'|xlt }}
+                    </div>
+                {% elseif status == 'past_due' %}
+                    <div class="alert alert-warning" role="alert">
+                        <strong>{{ 'Payment past due'|xlt }}</strong>
+                        <div class="mt-1">
+                            {{ 'Your subscription payment failed or is overdue. Meetings stay locked until billing is current. Use Manage billing to update the card, then click Refresh status so OpenEMR picks up the change right away.'|xlt }}
+                        </div>
+                        <div class="mt-2 small">
+                            {{ 'If you do not click Refresh status, the module still re-checks license status automatically about once a day. Waiting up to 24 hours is normal when status is not refreshed manually—this is expected and does not mean payment failed again.'|xlt }}
+                        </div>
+                        {% if license.license_expires_at %}
+                            <div class="mt-1 small"><strong>{{ 'Current period end'|xlt }}:</strong> {{ license.license_expires_at|text }}</div>
+                        {% endif %}
                     </div>
                 {% endif %}
 
@@ -291,6 +307,71 @@
             </div>
         </div>
 
+        {# ===================== PROVIDER SEATS ===================== #}
+        <div class="card mb-4">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <strong>{{ 'Telehealth provider seats'|xlt }}</strong>
+                <span class="small">
+                    {{ enabled_seat_count|text }} {{ 'enabled'|xlt }}
+                    ·
+                    {{ 'Billing quantity'|xlt }}: {{ billing_seat_quantity|text }}
+                    × ${{ seat_unit_price|text }}/{{ 'provider'|xlt }}
+                </span>
+            </div>
+            <div class="card-body">
+                <p class="text-muted">
+                    {{ 'Only users marked as providers (authorized) can be enabled. Only enabled providers may start a video meeting. Seat quantity is billed per provider; changes apply on the next invoice (no immediate proration charge).'|xlt }}
+                </p>
+                <form method="post" action="{{ post_action|attr }}">
+                    <input type="hidden" name="csrf_token_form" value="{{ csrf_token|attr }}">
+                    <input type="hidden" name="token" value="{{ csrf_token|attr }}">
+                    <input type="hidden" name="license_action" value="save_providers">
+
+                    {% if providers is empty %}
+                        <div class="alert alert-info mb-3" role="alert">
+                            {{ 'No authorized providers found. Mark users as authorized providers in Admin → Users, then return here to enable telehealth seats.'|xlt }}
+                        </div>
+                    {% else %}
+                        <div class="table-responsive mb-3">
+                            <table class="table table-sm table-striped table-bordered mb-0">
+                                <thead>
+                                <tr>
+                                    <th style="width:3rem;">{{ 'Enable'|xlt }}</th>
+                                    <th>{{ 'Name'|xlt }}</th>
+                                    <th>{{ 'Username'|xlt }}</th>
+                                </tr>
+                                </thead>
+                                <tbody>
+                                {% for p in providers %}
+                                    <tr>
+                                        <td class="text-center">
+                                            <input
+                                                type="checkbox"
+                                                class="form-check-input m-0"
+                                                name="telehealth_provider_ids[]"
+                                                value="{{ p.user_id|attr }}"
+                                                {% if p.telehealth_enabled %}checked{% endif %}
+                                            >
+                                        </td>
+                                        <td>{{ (p.lname ~ ', ' ~ p.fname)|text }}</td>
+                                        <td>{{ p.username|text }}</td>
+                                    </tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    {% endif %}
+
+                    <p class="small text-muted mb-2">
+                        {{ 'Estimated monthly seat total'|xlt }}:
+                        <strong>${{ seat_estimate_total|text }}</strong>
+                        {{ '(quantity uses at least 1 when starting Checkout if no seats are enabled yet)'|xlt }}
+                    </p>
+                    <button type="submit" class="btn btn-primary">{{ 'Save provider seats'|xlt }}</button>
+                </form>
+            </div>
+        </div>
+
         {# ===================== MODULE SETTINGS ===================== #}
         {% if environment_overrides %}
             <div class="alert alert-warning" role="alert">
@@ -388,11 +469,34 @@
                         </small>
                     </div>
 
+                    <div class="form-group mb-3 form-check">
+                        <input
+                            id="transcription_enabled"
+                            name="transcription_enabled"
+                            type="checkbox"
+                            class="form-check-input"
+                            value="1"
+                            {% if transcription_enabled %}checked{% endif %}
+                        >
+                        <label class="form-check-label" for="transcription_enabled">{{ 'Store meeting transcripts'|xlt }}</label>
+                        <small class="form-text text-muted d-block">
+                            {{ 'When enabled, finished JaaS transcripts (TRANSCRIPTION_UPLOADED) are downloaded into OpenEMR and attached to the patient chart when the room mapping is known. Providers still start live captions with More → Subtitles in the meeting.'|xlt }}
+                        </small>
+                    </div>
+
                     <div class="alert alert-info" role="alert">
                         <strong>{{ 'Recording webhook URL'|xlt }}:</strong>
                         <code>{{ recording_webhook_url|text }}</code>
                         <div class="mt-1">
-                            {{ 'In the 8x8 console, add this endpoint for the RECORDING_UPLOADED event.'|xlt }}
+                            {{ 'Email support@ehrcommunityhelpdesk.com this webhook if you would like sessions recorded.'|xlt }}
+                        </div>
+                    </div>
+
+                    <div class="alert alert-info" role="alert">
+                        <strong>{{ 'Transcription webhook URL'|xlt }}:</strong>
+                        <code>{{ transcription_webhook_url|text }}</code>
+                        <div class="mt-1">
+                            {{ 'Email support@ehrcommunityhelpdesk.com this webhook if you would like to add this endpoint for the TRANSCRIPTION_UPLOADED event (same webhook secret).'|xlt }}
                         </div>
                     </div>
                     <button type="submit" class="btn btn-primary">{{ 'Save Settings'|xlt }}</button>

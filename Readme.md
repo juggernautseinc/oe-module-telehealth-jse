@@ -81,10 +81,11 @@ In both modes the **meeting is not proxied through MHDC or OpenEMR**.
 |-----------|------|
 | `moduleConfig.php` / `public/settings.php` | Paywall + module settings UI |
 | `LicenseService` + `MhdcClient` | License cache, MHDC HTTP |
+| `scripts/license_refresh_background.php` | Daily MHDC status refresh (`background_services`) |
 | `JavaWebToken` | Hosted mint client or local RS256 sign |
 | `public/index.php` | Provider meeting + optional invite queue |
-| `public/patient.php` | Patient join page |
-| `PatientInviteService` | Trusted email gate + `email_queue` invites |
+| `public/patient.php` | Patient join page (known-room + rate limit) |
+| `PatientInviteService` | Trusted email gate + random room tokens + `email_queue` invites |
 | Flow Board JS (`patient_tracker_button.js`) | Camera icon queue/status |
 | `module_oe_telehealth_*` tables | Settings, presence, recordings |
 
@@ -271,7 +272,13 @@ billing evidence.
 - **Provider meeting launch** (`public/index.php`) and **patient join**
   (`public/patient.php`): blocked when license is not allowed.
 - Allowed only for cached `trialing` / `active` with a recent successful status
-  check (stale cache fails closed after the grace window).
+  check (stale cache fails closed after **~36 hours**).
+- Opening settings best-effort refreshes MHDC when the local check is older than
+  ~5 minutes (`maybeRefreshOnPageLoad`).
+- Background service **`Telehealth_License_Refresh`** (interval **1440** minutes)
+  keeps the cache current even when no admin opens settings.
+- `past_due` shows a dedicated warning on the settings card and keeps meetings
+  locked until billing is current (**Manage billing** → **Refresh status**).
 
 ### MHDC endpoints used by this module
 
@@ -292,9 +299,9 @@ Product/price defaults and master JaaS credentials are configured on MHDC only
 Minimum to go live:
 
 1. **Install module** under
-   `interface/modules/custom_modules/oe-telehealth-8x8-jitsi/`.
+   `interface/modules/custom_modules/oe-module-telehealth-jse/`.
 2. **Modules → Manage Modules** → Register → Install SQL → Enable.
-3. Confirm module SQL version is **1.4.0** (or run **Upgrade SQL**).
+3. Confirm module SQL version is **1.5.0** (or run **Upgrade SQL**).
 4. Configure OpenEMR **SMTP** (required for email patient invites).
 5. Open **8x8 Telehealth Settings** (gear or Modules menu).
 6. Start the **14-day free trial** (Stripe Checkout in a new window).
@@ -353,7 +360,7 @@ blank page.
 
 ### Calendar categories
 
-On Install SQL / Upgrade SQL to **1.4.0**, the module seeds (idempotent
+On Install SQL / Upgrade SQL to **1.4.0+**, the module seeds (idempotent
 `#IfNotRow` on `pc_constant_id`):
 
 | Constant ID | Name | Duration |
@@ -386,13 +393,14 @@ appointments. Existing rows are not duplicated.
 | Requirement | Notes |
 |-------------|--------|
 | OpenEMR | Compatible with module target (PHP 7.4+ / project standard for this branch) |
-| Module path | `interface/modules/custom_modules/oe-telehealth-8x8-jitsi/` |
+| Module path | `interface/modules/custom_modules/oe-module-telehealth-jse/` |
 | Module enable | Register → Install/Upgrade SQL → Enable in Module Manager |
-| SQL version | **1.4.0+** (`version.php` / Upgrade SQL) |
+| SQL version | **1.5.0+** (`version.php` / Upgrade SQL) |
 | ACL | Settings: `admin/super`; Flow Board invite APIs: `patients/appt` or admin |
 | SMTP | Required for email invites; clinic owns deliverability |
 | Email background service | Must process `email_queue` or invites stay `sent=0` |
-| Outbound HTTPS to MHDC | From PHP (status, checkout, JWT mint) |
+| License background service | `Telehealth_License_Refresh` daily (1440 min) — installed by SQL 1.5.0 |
+| Outbound HTTPS to MHDC | From PHP (status, checkout, JWT mint, background refresh) |
 | Browser access to 8x8 | Users need `8x8.vc` (not proxied) |
 | Secrets on clinic | MHDC API key only (env or `config/mhdc.local.php`); never Stripe/JaaS master PEM in hosted mode |
 
@@ -414,7 +422,7 @@ Optional clinic pieces:
 
 ### Deploy checklist (clinic)
 
-1. Copy/update module files into `custom_modules/oe-telehealth-8x8-jitsi/`.
+1. Copy/update module files into `custom_modules/oe-module-telehealth-jse/`.
 2. Run **Install SQL** or **Upgrade SQL** to current version.
 3. Set `OE_TELEHEALTH_MHDC_API_KEY` (and base URL if non-default).
 4. Configure OpenEMR SMTP; confirm settings page shows SMTP configured.
@@ -456,9 +464,9 @@ Related tables:
 
 ### Fresh install
 
-1. Deploy under `interface/modules/custom_modules/oe-telehealth-8x8-jitsi/`.
+1. Deploy under `interface/modules/custom_modules/oe-module-telehealth-jse/`.
 2. **Modules → Manage Modules** → Register → Install SQL → Enable.
-3. Confirm `version.php` reports **1.4.0**.
+3. Confirm `version.php` reports **1.5.0**.
 4. Configure OpenEMR **SMTP** (required for email invites).
 5. Open **8x8 Telehealth Settings**, start the free trial / subscription.
 6. **Refresh status** after Checkout; confirm `trialing`/`active` and meetings unlocked.
@@ -470,12 +478,13 @@ Related tables:
 
 1. Deploy module code (`version.php`, `table.sql`, `sql/`, settings UI).
 2. In **Modules → Manage Modules**, run **Upgrade SQL** for
-   `oe-telehealth-8x8-jitsi` when offered.
+   `oe-module-telehealth-jse` when offered.
 3. Schema path includes versioned files such as:
    - `sql/1_0_0-to-1_1_0_upgrade.sql`
    - `sql/1_1_0-to-1_2_0_upgrade.sql`
    - `sql/1_2_0-to-1_3_0_upgrade.sql` (license/paywall columns)
    - `sql/1_3_0-to-1_4_0_upgrade.sql` (telehealth calendar categories)
+   - `sql/1_4_0-to-1_5_0_upgrade.sql` (daily MHDC license refresh background service)
 4. Re-open settings, confirm subscription status, and verify SMTP warning/status.
 5. Confirm calendar categories **Telehealth New Patient** and
    **Telehealth Established** exist (or were already present).
@@ -504,11 +513,16 @@ Unregistering the module drops:
 - `module_oe_telehealth_patient_presence`
 - `module_oe_telehealth_recordings`
 - `module_oe_telehealth_8x8_jitsi`
+- background service row `Telehealth_License_Refresh`
+
+Disable deactivates the background service (`active=0`) without dropping tables.
 
 ## Runtime notes
 
 - Settings require `admin/super` ACL and CSRF validation.
 - Meeting entry points soft-block when the subscription/trial is not allowed.
+- Background service `Telehealth_License_Refresh` runs daily (`execute_interval=1440`)
+  and refreshes license status from MHDC so stale caches fail closed after ~36h.
 - Hosted credential mode mints JWTs via MHDC; clinics do not paste JaaS private keys.
 - Local credential mode remains available for air-gapped or development use.
 - Calendar categories for telehealth are created on install/upgrade (idempotent).
@@ -519,7 +533,7 @@ Unregistering the module drops:
 1. Enable **Enable session recording** in **8x8 Telehealth Settings**.
 2. In the 8x8/JaaS console, add a webhook endpoint:
    - URL:
-     `/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/public/webhooks/recording.php`
+     `/interface/modules/custom_modules/oe-module-telehealth-jse/public/webhooks/recording.php`
    - Event: `RECORDING_UPLOADED`
    - Use the webhook secret from module settings.
 3. During a meeting, a moderator starts recording in the JaaS UI.
@@ -595,8 +609,16 @@ If logs show missing columns/tables (for example `recording_enabled` or
 
 ```sql
 UPDATE modules
-SET sql_version = '1.4.0'
-WHERE mod_directory = 'oe-telehealth-8x8-jitsi';
+SET sql_version = '1.5.0'
+WHERE mod_directory = 'oe-module-telehealth-jse';
+```
+
+Also ensure the daily license job exists (from `sql/1_4_0-to-1_5_0_upgrade.sql`):
+
+```sql
+SELECT name, active, execute_interval, `function`, require_once
+FROM background_services
+WHERE name = 'Telehealth_License_Refresh';
 ```
 
 ### Hosted meeting JWT / Direct Telehealth
@@ -618,6 +640,14 @@ WHERE mod_directory = 'oe-telehealth-8x8-jitsi';
 - Confirm MHDC can be reached and `OE_TELEHEALTH_MHDC_API_KEY` matches the server.
 - Meetings stay locked for `unconfigured`, `checkout_pending`, `inactive`,
   `canceled`, `past_due`, or stale/failed status checks.
+- **`past_due`:** open **Manage billing**, update payment method, wait for Stripe
+  webhook → MHDC, then **Refresh status**. Meetings unlock only for
+  `trialing`/`active`.
+- **Stale cache:** if `license_checked_at` is older than ~36h while status still
+  looks active, the soft gate fails closed. Open settings (auto refresh) or wait
+  for `Telehealth_License_Refresh`, or force:
+  `php library/ajax/execute_background_services.php default Telehealth_License_Refresh 1`
+  from the OpenEMR host (CLI, web user).
 
 
 ## Flow Board invite cameras (front desk)
@@ -629,8 +659,10 @@ Front desk staff send the patient meeting link **before** the provider opens the
 - **Blue camera** = no invite yet. Click queues an invite email immediately (if the patient has trusted/direct email).
 - **Green camera** = invite already queued or sent. Tooltip shows queue time and whether it has been sent.
 - Invites go into OpenEMR `email_queue` via `MyMailer::emailServiceQueue()` (background email service delivers).
-- Duplicate prevention is per **patient + meeting room** (`md5(pid + "telehealth_room")`) using a marker in the queue body:
-  `[telehealth-invite pid={pid} room={local_room}]`.
+- Room IDs are **random 32-hex tokens** stored on `module_oe_telehealth_patient_presence`
+  (not derived from pid). Legacy md5 rooms still resolve if already present.
+- Duplicate prevention is per **patient + meeting room** using an opaque marker in
+  the queue body: `[telehealth-invite t={sha256}]` (legacy pid markers still match).
 
 ### Dashboard Direct Telehealth
 - Opens the provider meeting.
@@ -674,3 +706,54 @@ composer test
 ```
 
 See `tests/README.md` for suite details when available.
+
+## End-to-end paywall verification checklist
+
+Use this after install/upgrade or when diagnosing licensing.
+
+### Automated / CLI (clinic host)
+
+1. Module SQL version **1.5.0** and background row present:
+   - `modules.sql_version = '1.5.0'` for `oe-module-telehealth-jse`
+   - `background_services.name = 'Telehealth_License_Refresh'`, `active=1`, interval `1440`
+2. MHDC auth: `GET /api/telehealth/v1/license/status?install_uuid=…` with
+   `X-Telehealth-Api-Key` returns **200** (wrong key → **401**).
+3. Run background refresh once; confirm local
+   `module_oe_telehealth_8x8_jitsi.license_status` matches MHDC and
+   `license_checked_at` is fresh.
+4. Soft gate: `LicenseService::isMeetingAllowed()` is true only for
+   `trialing`/`active` with fresh check; false for `past_due` / stale / unconfigured.
+5. Standalone return pages: `license_success.php` and `license_cancel.php` return
+   **HTTP 200** without OpenEMR session.
+6. Unit suite: `./tests/run.sh` passes.
+
+### UI (admin browser)
+
+1. Gear opens settings (no “No Configuration Defined”).
+2. Paywall card shows status badge, meetings locked/unlocked, install UUID, SMTP indicator.
+3. **Start 14-day free trial** opens Stripe in a **new window** (not inside iframe).
+4. After Checkout, success page instructs return + **Refresh status**.
+5. When MHDC reports `trialing`/`active`, meetings unlock; provider launch works.
+6. When MHDC reports `past_due`/`canceled`/`inactive`, meetings stay locked and
+   settings still open for **Manage billing** / restart checkout.
+
+
+## Security hardening (v1.8.0+)
+
+Production environment variables:
+
+- `OE_TELEHEALTH_ENV=production` — disables file-based MHDC API keys and webhook dev bypass
+- `OE_TELEHEALTH_MHDC_API_KEY` — required in production (do not put keys in `config/mhdc.local.php`)
+- `OE_TELEHEALTH_MHDC_BASE_URL` — MHDC base URL
+- `OE_TELEHEALTH_PUBLIC_BASE_URL` — absolute public site URL for invites and Stripe return URLs
+- `OE_TELEHEALTH_DOWNLOAD_HOST_SUFFIXES` — optional extra allowlisted CDN host suffixes
+- `OE_TELEHEALTH_WEBHOOK_DEV_BYPASS` — only honored when `OE_TELEHEALTH_ENV` is dev/local/test
+
+Release notes:
+
+- Provider launch requires `patient_id` (no auto-join of waiting rooms)
+- Recording/transcript downloads SSRF-hardened (HTTPS allowlist, private IP block, size limits)
+- Media list/download restricted to `admin/super`
+- Patient join tokens support `room_expires_at` (24h default)
+- Webhook HMAC verification centralized; presence updates only for known rooms
+- JWT feature flags follow module settings; shorter token lifetime

@@ -15,10 +15,11 @@ require_once dirname(__FILE__, 2) . '/vendor/autoload.php';
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\JavaWebToken;
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\BuildProviderProfile;
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\BuildRoom;
-use Juggernaut\Modules\OeTelehealth8x8Jitsi\TextPatientMeetingLink;
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\Controller\Provider;
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\Service\LicenseService;
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\Service\PatientInviteService;
+use Juggernaut\Modules\OeTelehealth8x8Jitsi\Service\ProviderAccessService;
+use Juggernaut\Modules\OeTelehealth8x8Jitsi\Service\SessionStartGateService;
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\Exception\TelehealthPatientInviteException;
 use OpenEMR\Core\OEGlobalsBag;
 use OpenEMR\Common\Session\SessionWrapperFactory;
@@ -33,10 +34,17 @@ if (empty($authUserId)) {
     die(text(xl('You must be logged in to start a telehealth meeting.')));
 }
 
+// Only authorized providers (users.authorized=1) who are admin-enabled may start.
+$providerAccess = new ProviderAccessService();
+if (!$providerAccess->canStartMeeting((int) $authUserId)) {
+    http_response_code(403);
+    die(text($providerAccess->getLaunchDeniedMessage()));
+}
+
 $licenseService = new LicenseService();
 if (!$licenseService->isMeetingAllowed()) {
     $settingsPath = $globals->get('webroot')
-        . '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/public/settings.php';
+        . '/interface/modules/custom_modules/oe-module-telehealth-jse/public/settings.php';
     die(text(xl('Telehealth subscription is inactive or trial has ended. An administrator must start or renew the subscription in 8x8 Telehealth Settings.'))
         . ' <a href="' . attr($settingsPath) . '">' . text(xl('Open settings')) . '</a>');
 }
@@ -58,10 +66,27 @@ $patientInvite = null;
 $patientIdForInvite = 0;
 $ismoderator = true;
 
-// Check if we're connecting to a specific patient
-if (!empty($_GET['patient_id'])) {
-    $patientIdForInvite = (int) $_GET['patient_id'];
-    // Hard stop: trusted/direct email (or standard email) must exist before launch.
+// Production launches require an explicit patient (H4). Ad-hoc rooms only with env flag + admin.
+$patientIdForInvite = (int) ($_GET['patient_id'] ?? 0);
+$pcEid = (int) ($_GET['pc_eid'] ?? 0);
+$allowAdHoc = strtolower(trim((string) (getenv('OE_TELEHEALTH_ALLOW_AD_HOC_ROOM') ?: '')));
+$adHocEnabled = in_array($allowAdHoc, ['1', 'true'], true)
+    && strtolower(trim((string) (getenv('OE_TELEHEALTH_ENV') ?: 'production'))) !== 'production';
+
+if ($patientIdForInvite <= 0) {
+    if (!$adHocEnabled) {
+        http_response_code(422);
+        die(text(xl('A patient must be selected before starting a telehealth session.')));
+    }
+    $p_room = $room->createMeetingId();
+} else {
+    $startGate = new SessionStartGateService();
+    $gateEval = $startGate->evaluate($patientIdForInvite, $pcEid > 0 ? $pcEid : null);
+    if (empty($gateEval['ok'])) {
+        http_response_code(409);
+        die(text((string) ($gateEval['message'] ?? xl('Cannot start telehealth session yet. Patient must be arrived and have an active encounter.'))));
+    }
+
     try {
         $patientInvite = $inviteService->requireInviteEmail($patientIdForInvite);
     } catch (TelehealthPatientInviteException $e) {
@@ -69,21 +94,7 @@ if (!empty($_GET['patient_id'])) {
         die(text($e->getMessage()));
     }
 
-    // Random DB-backed room token shared with the patient invite link (H1).
     $p_room = $inviteService->getOrCreateRoomToken($patientIdForInvite);
-} else {
-    // If no specific patient is specified, use the old behavior
-    // Check if there are any active rooms with patients waiting
-    $providerController = new Provider();
-    $activeRooms = $providerController->getAllActiveRoomsWithPresence();
-
-    if (!empty($activeRooms) && isset($activeRooms[0]['room_id']) && $activeRooms[0]['is_present'] == 1) {
-        // Use the most recent room where a patient is waiting
-        $p_room = $activeRooms[0]['room_id'];
-    } else {
-        // No active rooms with patients, create a new room
-        $p_room = $room->createMeetingId();
-    }
 }
 
 $fetchProvider = new BuildProviderProfile();
@@ -101,12 +112,6 @@ if (empty($details['email'])) {
 $username = $details['fname'] . " " . $details['lname'];
 $email = $details['email'];
 
-if (!empty($_POST['cellphone'])) {
-    echo text("Sending text message to patient");
-    $contactPatient = new TextPatientMeetingLink($_POST['cellphone']);
-    $contactPatient->textLink();
-}
-
 try {
     $jwt = $token->buildToken($email, $username, $ismoderator, $p_room);
     $appId = $token->getAppId();
@@ -123,7 +128,7 @@ if (is_array($patientInvite) && $patientIdForInvite > 0) {
         $inviteResult = $inviteService->queueInviteIfNeeded($patientIdForInvite, $meetingRoom);
         if (!empty($inviteResult['queued_now'])) {
             $inviteQueuedNotice = xl('Telehealth invite was placed in the email queue for') . ' ' . $patientInvite['invite_email'];
-            error_log('Telehealth invite queued for pid=' . $patientIdForInvite . ' to=' . $patientInvite['invite_email']);
+            error_log('Telehealth invite queued for pid=' . $patientIdForInvite);
         } else {
             $st = $inviteResult['status'] ?? [];
             $when = (string) ($st['datetime_queued'] ?? '');

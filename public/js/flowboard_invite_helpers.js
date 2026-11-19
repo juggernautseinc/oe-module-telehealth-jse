@@ -67,6 +67,38 @@
         return !(invite && invite.invited);
     }
 
+    /**
+     * Build warning text when arrived/encounter gates fail.
+     * @param {{ok?:boolean, message?: string, warnings?: string[], arrived?: boolean, has_active_encounter?: boolean}} gate
+     */
+    function buildSessionGateWarning(gate) {
+        if (!gate) {
+            return 'Cannot start telehealth session yet. Patient must be arrived and have an active encounter.';
+        }
+        if (gate.message) {
+            return String(gate.message);
+        }
+        var parts = [];
+        if (Array.isArray(gate.warnings) && gate.warnings.length) {
+            parts = gate.warnings.slice();
+        } else {
+            if (!gate.arrived) {
+                parts.push('Patient is not marked as arrived on the Flow Board.');
+            }
+            if (!gate.has_active_encounter) {
+                parts.push('There is no active encounter for this patient today.');
+            }
+        }
+        if (!parts.length) {
+            parts.push('Patient must be arrived and have an active encounter before starting telehealth.');
+        }
+        return 'Cannot start telehealth session yet. ' + parts.join(' ');
+    }
+
+    function canStartSessionFromGate(gate) {
+        return !!(gate && gate.ok);
+    }
+
     function collectTelehealthPidsFromRows(rows) {
         var map = {};
         (rows || []).forEach(function (row) {
@@ -91,6 +123,8 @@
         buildInviteTooltip: buildInviteTooltip,
         cameraButtonState: cameraButtonState,
         shouldQueueInviteOnClick: shouldQueueInviteOnClick,
+        buildSessionGateWarning: buildSessionGateWarning,
+        canStartSessionFromGate: canStartSessionFromGate,
         collectTelehealthPidsFromRows: collectTelehealthPidsFromRows,
         dashboardButtonClass: dashboardButtonClass,
     };

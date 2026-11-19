@@ -1,0 +1,75 @@
+{% extends 'base.html.twig' %}
+
+{% block pagetitle %}{{ 'Telehealth Transcripts'|xlt }}{% endblock %}
+
+{% block content %}
+<div class="row">
+    <div class="col-12">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <h2 class="mb-0">{{ 'Telehealth Transcripts'|xlt }}</h2>
+            <div>
+                <a class="btn btn-secondary" href="recordings.php">{{ 'Recordings'|xlt }}</a>
+                <a class="btn btn-secondary" href="settings.php">{{ 'Settings'|xlt }}</a>
+            </div>
+        </div>
+
+        {% if error_message %}
+            <div class="alert alert-danger" role="alert">{{ error_message|text }}</div>
+        {% endif %}
+
+        {% if not transcription_enabled %}
+            <div class="alert alert-warning" role="alert">
+                {{ 'Transcript storage is currently disabled in Telehealth Settings. Live subtitles may still work in-meeting when transcription is allowed by JWT.'|xlt }}
+            </div>
+        {% endif %}
+
+        <div class="table-responsive">
+            <table class="table table-striped table-bordered">
+                <thead>
+                <tr>
+                    <th>{{ 'ID'|xlt }}</th>
+                    <th>{{ 'Room'|xlt }}</th>
+                    <th>{{ 'Patient PID'|xlt }}</th>
+                    <th>{{ 'Status'|xlt }}</th>
+                    <th>{{ 'File'|xlt }}</th>
+                    <th>{{ 'Downloaded'|xlt }}</th>
+                    <th>{{ 'Actions'|xlt }}</th>
+                </tr>
+                </thead>
+                <tbody>
+                {% if transcripts is empty %}
+                    <tr>
+                        <td colspan="7">{{ 'No transcripts found.'|xlt }}</td>
+                    </tr>
+                {% else %}
+                    {% for row in transcripts %}
+                        <tr>
+                            <td>{{ row.id|text }}</td>
+                            <td>{{ row.room_id|text }}</td>
+                            <td>{{ row.patient_pid|text }}</td>
+                            <td>{{ row.status|text }}</td>
+                            <td>{{ row.file_name|text }}</td>
+                            <td>{{ row.downloaded_at|text }}</td>
+                            <td>
+                                {% if row.status == 'downloaded' %}
+                                    <a class="btn btn-sm btn-outline-secondary" href="transcripts.php?action=view&id={{ row.id|attr }}">
+                                        {{ 'View'|xlt }}
+                                    </a>
+                                    <a class="btn btn-sm btn-primary" href="transcripts.php?action=download&id={{ row.id|attr }}">
+                                        {{ 'Download'|xlt }}
+                                    </a>
+                                {% elseif row.error_message %}
+                                    <span class="text-danger">{{ row.error_message|text }}</span>
+                                {% else %}
+                                    —
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endfor %}
+                {% endif %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}

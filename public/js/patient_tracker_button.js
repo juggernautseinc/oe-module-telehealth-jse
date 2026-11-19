@@ -14,7 +14,7 @@
     function moduleBase() {
         // Resolve module root from this script's path. Must index pathname only
         // (not full URL), otherwise invite API URLs become 404s.
-        const marker = '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/';
+        const marker = '/interface/modules/custom_modules/oe-module-telehealth-jse/';
         const scripts = document.getElementsByTagName('script');
         for (let i = 0; i < scripts.length; i++) {
             const src = scripts[i].src || '';
@@ -35,12 +35,14 @@
                 }
             }
         }
-        return '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi';
+        return '/interface/modules/custom_modules/oe-module-telehealth-jse';
     }
 
     const BASE = moduleBase();
     const BATCH_URL = BASE + '/public/api/invite_status_batch.php';
     const INVITE_URL = BASE + '/public/api/invite.php';
+    const READY_URL = BASE + '/public/api/session_ready.php';
+    const START_URL = BASE + '/public/index.php';
 
     let refreshTimer = null;
     let hooked = false;
@@ -133,10 +135,18 @@
         btn.style.whiteSpace = 'nowrap';
         btn.setAttribute('aria-label', 'Telehealth invite');
         btn.setAttribute('data-pid', String(pid));
+        const pcEid = parseInt(row.getAttribute('data-appteid') || row.getAttribute('data-eid') || '0', 10);
+        if (pcEid > 0) {
+            btn.setAttribute('data-pc-eid', String(pcEid));
+        }
+        const apptStatus = row.getAttribute('data-apptstatus') || '';
+        if (apptStatus !== '') {
+            btn.setAttribute('data-apptstatus', apptStatus);
+        }
         btn.addEventListener('click', function (e) {
             e.preventDefault();
             e.stopPropagation();
-            queueInvite(btn, pid);
+            handleCameraClick(btn, pid);
         });
 
         const cells = row.querySelectorAll('td');
@@ -183,7 +193,12 @@
             top.restoreSession();
         }
 
-        fetch(BATCH_URL + '?pids=' + encodeURIComponent(pids.join(',')), {
+        const batchParams = new URLSearchParams({
+            pids: pids.join(','),
+            // Flow Board status poll must not reset OpenEMR idle timeout.
+            skip_timeout_reset: '1',
+        });
+        fetch(BATCH_URL + '?' + batchParams.toString(), {
             method: 'GET',
             credentials: 'same-origin',
             headers: { Accept: 'application/json' },
@@ -215,11 +230,87 @@
         }, typeof delay === 'number' ? delay : 300);
     }
 
-    function queueInvite(btn, pid) {
+    function rowPcEid(btn) {
+        const fromBtn = parseInt(btn.getAttribute('data-pc-eid') || '0', 10);
+        if (fromBtn > 0) {
+            return fromBtn;
+        }
+        const row = btn.closest('tr');
+        if (!row) {
+            return 0;
+        }
+        return parseInt(row.getAttribute('data-appteid') || row.getAttribute('data-eid') || '0', 10);
+    }
+
+    function checkSessionReady(pid, pcEid) {
+        let url = READY_URL + '?pid=' + encodeURIComponent(String(pid));
+        if (pcEid > 0) {
+            url += '&pc_eid=' + encodeURIComponent(String(pcEid));
+        }
+        return fetch(url, {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { Accept: 'application/json' },
+        }).then(async (r) => {
+            const data = await r.json().catch(() => ({}));
+            if (!r.ok) {
+                throw new Error(data.message || ('HTTP ' + r.status));
+            }
+            return data;
+        });
+    }
+
+    function warnGateFailed(gate) {
+        const msg = H
+            ? H.buildSessionGateWarning(gate)
+            : (gate && gate.message) ||
+              'Cannot start telehealth session yet. Patient must be arrived and have an active encounter.';
+        window.alert(msg);
+    }
+
+    function openSession(pid) {
+        if (typeof top !== 'undefined' && typeof top.restoreSession === 'function') {
+            top.restoreSession();
+        }
+        window.open(START_URL + '?patient_id=' + encodeURIComponent(String(pid)), '_blank');
+    }
+
+    function handleCameraClick(btn, pid) {
+        if (typeof top !== 'undefined' && typeof top.restoreSession === 'function') {
+            top.restoreSession();
+        }
+
+        const pcEid = rowPcEid(btn);
+        btn.disabled = true;
+        checkSessionReady(pid, pcEid)
+            .then((gate) => {
+                const ok = H ? H.canStartSessionFromGate(gate) : !!(gate && gate.ok);
+                if (!ok) {
+                    warnGateFailed(gate);
+                    return null;
+                }
+                // Conditions met: queue invite if needed, then open provider session.
+                return queueInvite(btn, pid, { silentIfAlready: true }).then(() => {
+                    openSession(pid);
+                });
+            })
+            .catch((err) => {
+                console.error(err);
+                window.alert(err.message || 'Unable to verify telehealth start conditions.');
+            })
+            .finally(() => {
+                btn.disabled = false;
+            });
+    }
+
+    function queueInvite(btn, pid, opts) {
+        opts = opts || {};
         const invitedAlready = btn.getAttribute('data-invited') === '1';
         if (H ? !H.shouldQueueInviteOnClick({ invited: invitedAlready }) : invitedAlready) {
-            window.alert(btn.getAttribute('title') || 'Invite already queued or sent.');
-            return;
+            if (!opts.silentIfAlready) {
+                window.alert(btn.getAttribute('title') || 'Invite already queued or sent.');
+            }
+            return Promise.resolve({ skipped: true });
         }
 
         if (typeof top !== 'undefined' && typeof top.restoreSession === 'function') {
@@ -230,8 +321,7 @@
         body.set('pid', String(pid));
         body.set('csrf_token_form', csrfToken());
 
-        btn.disabled = true;
-        fetch(INVITE_URL, {
+        return fetch(INVITE_URL, {
             method: 'POST',
             credentials: 'same-origin',
             headers: {
@@ -249,14 +339,10 @@
             })
             .then((data) => {
                 paintButton(btn, data.invite || { invited: true, queued: true, sent: false, datetime_queued: 'just now' });
-                window.alert(data.message || 'Invite queued.');
-            })
-            .catch((err) => {
-                console.error(err);
-                window.alert(err.message || 'Unable to queue telehealth invite.');
-            })
-            .finally(() => {
-                btn.disabled = false;
+                if (!opts.silentIfAlready) {
+                    window.alert(data.message || 'Invite queued.');
+                }
+                return data;
             });
     }
 

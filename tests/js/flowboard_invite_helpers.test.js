@@ -75,5 +75,19 @@ test('dashboard button green only when waiting', () => {
   assert.strictEqual(H.dashboardButtonClass(false), 'btn-warning');
 });
 
+test('session gate blocks until arrived and encounter', () => {
+  assert.strictEqual(H.canStartSessionFromGate({ ok: true }), true);
+  assert.strictEqual(H.canStartSessionFromGate({ ok: false }), false);
+  assert.strictEqual(H.canStartSessionFromGate(null), false);
+  const msg = H.buildSessionGateWarning({
+    ok: false,
+    arrived: false,
+    has_active_encounter: false,
+    warnings: ['Patient is not marked as arrived.', 'No active encounter.'],
+  });
+  assert.ok(msg.toLowerCase().includes('cannot start'));
+  assert.ok(msg.includes('arrived') || msg.includes('encounter'));
+});
+
 console.log(`flowboard_invite_helpers.test.js: ${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

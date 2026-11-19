@@ -1,5 +1,5 @@
 --
--- Upgrade oe-telehealth-8x8-jitsi 1.0.0 -> 1.1.0
+-- Upgrade oe-module-telehealth-jse 1.0.0 -> 1.1.0
 -- Stores encrypted JaaS credentials and webhook secret in module settings table.
 --
 

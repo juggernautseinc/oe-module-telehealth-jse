@@ -58,4 +58,16 @@ interface MhdcClientInterface
      * @return array{jwt: string, app_id: string, room: string, expires_at: int, allowed?: bool, status?: string}
      */
     public function mintMeetingToken(array $payload): array;
+
+    /**
+     * Sync admin-enabled provider seat quantity to MHDC/Stripe (next invoice).
+     *
+     * @param array{
+     *     install_uuid: string,
+     *     seat_quantity: int,
+     *     provider_user_ids?: list<int>
+     * } $payload
+     * @return array{ok?: bool, seat_quantity?: int, subscription_id?: string|null}
+     */
+    public function syncSeats(array $payload): array;
 }

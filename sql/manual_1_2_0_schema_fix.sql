@@ -1,5 +1,5 @@
 --
--- Manual/one-shot schema fix for oe-telehealth-8x8-jitsi 1.2.0
+-- Manual/one-shot schema fix for oe-module-telehealth-jse 1.2.0
 -- Use when Module Manager did not apply versioned upgrade SQL.
 -- Safe to re-run.
 --

@@ -1,5 +1,5 @@
 --
--- Upgrade oe-telehealth-8x8-jitsi 1.1.0 -> 1.2.0
+-- Upgrade oe-module-telehealth-jse 1.1.0 -> 1.2.0
 -- Recording feature toggle + recording download/metadata storage.
 --
 

@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS `module_oe_telehealth_patient_presence` (
 `is_present` tinyint(1) NOT NULL DEFAULT 0,
 `link_sent_by` int(11) DEFAULT NULL,
 `link_sent_at` datetime DEFAULT NULL,
+`room_expires_at` datetime DEFAULT NULL,
 `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
 `last_updated` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
 PRIMARY KEY (`id`),
@@ -15,6 +16,7 @@ UNIQUE KEY `uniq_room_id` (`room_id`),
 KEY `idx_is_present` (`is_present`),
 KEY `idx_patient_pid` (`patient_pid`),
 KEY `idx_link_sent_at` (`link_sent_at`),
+KEY `idx_room_expires_at` (`room_expires_at`),
 KEY `idx_last_updated` (`last_updated`)
 ) ENGINE=InnoDB COMMENT='Tracks telehealth patient waiting/presence status by room';
 #EndIf
@@ -89,6 +91,11 @@ ALTER TABLE `module_oe_telehealth_8x8_jitsi`
 ADD COLUMN `recording_enabled` tinyint(1) NOT NULL DEFAULT 0;
 #EndIf
 
+#IfMissingColumn module_oe_telehealth_8x8_jitsi transcription_enabled
+ALTER TABLE `module_oe_telehealth_8x8_jitsi`
+ADD COLUMN `transcription_enabled` tinyint(1) NOT NULL DEFAULT 0;
+#EndIf
+
 #IfMissingColumn module_oe_telehealth_8x8_jitsi billing_email
 ALTER TABLE `module_oe_telehealth_8x8_jitsi`
 ADD COLUMN `billing_email` varchar(255) DEFAULT NULL;
@@ -139,6 +146,21 @@ ALTER TABLE `module_oe_telehealth_8x8_jitsi`
 ADD COLUMN `credential_mode` varchar(16) NOT NULL DEFAULT 'hosted';
 #EndIf
 
+#IfNotTable module_oe_telehealth_providers
+CREATE TABLE IF NOT EXISTS `module_oe_telehealth_providers` (
+`id` int(11) NOT NULL AUTO_INCREMENT,
+`user_id` int(11) NOT NULL,
+`enabled` tinyint(1) NOT NULL DEFAULT 0,
+`enabled_at` datetime DEFAULT NULL,
+`enabled_by` int(11) DEFAULT NULL,
+`created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+`updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+PRIMARY KEY (`id`),
+UNIQUE KEY `uniq_user_id` (`user_id`),
+KEY `idx_enabled` (`enabled`)
+) ENGINE=InnoDB COMMENT='Admin-enabled telehealth provider seats for per-provider billing';
+#EndIf
+
 #IfNotTable module_oe_telehealth_recordings
 CREATE TABLE IF NOT EXISTS `module_oe_telehealth_recordings` (
 `id` int(11) NOT NULL AUTO_INCREMENT,
@@ -167,6 +189,36 @@ KEY `idx_patient_pid` (`patient_pid`),
 KEY `idx_status` (`status`),
 KEY `idx_created_at` (`created_at`)
 ) ENGINE=InnoDB COMMENT='Telehealth JaaS recording downloads and metadata';
+#EndIf
+
+#IfNotTable module_oe_telehealth_transcripts
+CREATE TABLE IF NOT EXISTS `module_oe_telehealth_transcripts` (
+`id` int(11) NOT NULL AUTO_INCREMENT,
+`idempotency_key` varchar(64) DEFAULT NULL,
+`session_id` varchar(128) DEFAULT NULL,
+`room_id` varchar(128) DEFAULT NULL,
+`app_id` varchar(255) DEFAULT NULL,
+`patient_pid` int(11) DEFAULT NULL,
+`preauth_url` text DEFAULT NULL,
+`local_path` text DEFAULT NULL,
+`document_id` int(11) DEFAULT NULL,
+`file_name` varchar(255) DEFAULT NULL,
+`mime_type` varchar(128) DEFAULT NULL,
+`file_size` bigint(20) DEFAULT NULL,
+`status` varchar(32) NOT NULL DEFAULT 'pending',
+`error_message` text DEFAULT NULL,
+`recorded_at` datetime DEFAULT NULL,
+`downloaded_at` datetime DEFAULT NULL,
+`created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+`updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+PRIMARY KEY (`id`),
+UNIQUE KEY `uniq_transcript_idempotency_key` (`idempotency_key`),
+KEY `idx_transcript_room_id` (`room_id`),
+KEY `idx_transcript_session_id` (`session_id`),
+KEY `idx_transcript_patient_pid` (`patient_pid`),
+KEY `idx_transcript_status` (`status`),
+KEY `idx_transcript_created_at` (`created_at`)
+) ENGINE=InnoDB COMMENT='Telehealth JaaS transcript downloads and metadata';
 #EndIf
 
 -- Calendar categories seeded on module install (patient appointment types).
@@ -199,6 +251,31 @@ INSERT INTO `openemr_postcalendar_categories` (
 );
 #EndIf
 
+-- Daily license refresh from MHDC (soft-block stays fail-closed if status goes stale).
+#IfNotRow background_services name Telehealth_License_Refresh
+INSERT INTO `background_services` (
+    `name`,
+    `title`,
+    `active`,
+    `running`,
+    `next_run`,
+    `execute_interval`,
+    `function`,
+    `require_once`,
+    `sort_order`
+) VALUES (
+    'Telehealth_License_Refresh',
+    '8x8 Telehealth License Status Refresh',
+    1,
+    0,
+    NOW(),
+    1440,
+    'start_TelehealthLicenseRefresh',
+    '/interface/modules/custom_modules/oe-module-telehealth-jse/scripts/license_refresh_background.php',
+    120
+);
+#EndIf
+
 #IfNotRow openemr_postcalendar_categories pc_constant_id telehealthestablished
 INSERT INTO `openemr_postcalendar_categories` (
     `pc_constant_id`, `pc_catname`, `pc_catcolor`, `pc_catdesc`,
@@ -227,3 +304,9 @@ INSERT INTO `openemr_postcalendar_categories` (
 );
 #EndIf
 
+
+#IfMissingColumn module_oe_telehealth_patient_presence room_expires_at
+ALTER TABLE `module_oe_telehealth_patient_presence`
+ADD COLUMN `room_expires_at` datetime DEFAULT NULL,
+ADD KEY `idx_room_expires_at` (`room_expires_at`);
+#EndIf

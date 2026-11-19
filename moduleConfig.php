@@ -9,16 +9,19 @@
  */
 
 $sessionAllowWrite = true;
-require_once __DIR__ . '/../../../globals.php';
+require_once dirname(__DIR__, 3) . '/globals.php';
+
+use OpenEMR\Core\OEGlobalsBag;
 
 $module_config = 1;
-$settingsUrl = $GLOBALS['webroot']
-    . '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/public/settings.php?module_config=1';
+$webroot = (string) (OEGlobalsBag::getInstance()->get('webroot') ?? '');
+$settingsUrl = $webroot
+    . '/interface/modules/custom_modules/oe-module-telehealth-jse/public/settings.php?module_config=1';
 ?>
-<div id="oe-telehealth-8x8-config" style="height:100vh;width:100%;">
+<div id="oe-telehealth-8x8-config" style="min-height:70vh;width:100%;">
     <iframe
         src="<?php echo attr($settingsUrl); ?>"
-        title="<?php echo xla('8x8 Telehealth Settings'); ?>"
-        style="border:none;height:100%;width:100%;"
+        title="<?php echo xla('Telehealth Settings'); ?>"
+        style="border:none;min-height:70vh;height:100%;width:100%;"
     ></iframe>
 </div>

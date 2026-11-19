@@ -28,10 +28,13 @@ $room = trim((string) ($_GET['q'] ?? ''));
 $inviteService = new PatientInviteService();
 
 // H1/M4: only mint JWT for known, correctly formatted room tokens (not arbitrary q=).
-if ($room === '' || !$inviteService->isValidRoomTokenFormat($room) || !$inviteService->isKnownRoomToken($room)) {
+if ($room === '' || !$inviteService->isValidRoomTokenFormat($room) || !$inviteService->isKnownRoomToken($room) || $inviteService->isRoomExpired($room)) {
     http_response_code(404);
     die(text(xl('This telehealth meeting link is invalid or has expired.')));
 }
+
+header('Referrer-Policy: no-referrer');
+header('X-Content-Type-Options: nosniff');
 
 // Simple file-based rate limit on join attempts (M4) — best-effort application layer.
 $rateDir = rtrim((string) ($GLOBALS['OE_SITE_DIR'] ?? sys_get_temp_dir()), '/') . '/telehealth_join_rate';

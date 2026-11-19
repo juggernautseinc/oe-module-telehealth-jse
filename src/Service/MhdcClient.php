@@ -31,11 +31,17 @@ class MhdcClient implements MhdcClientInterface
         $this->baseUrl = rtrim($baseUrl ?: ($envBase !== '' ? $envBase : self::DEFAULT_BASE_URL), '/');
         $this->logger = $logger ?? new SystemLogger();
 
-        // Prefer process env; fall back to local config file for docker/dev.
+        // Prefer process env. File api_key only when OE_TELEHEALTH_ENV is non-production (C4).
         $envKey = trim((string) getenv('OE_TELEHEALTH_MHDC_API_KEY'));
+        $appEnv = strtolower(trim((string) (getenv('OE_TELEHEALTH_ENV') ?: getenv('APP_ENV') ?: 'production')));
+        $allowFileKey = in_array($appEnv, ['dev', 'development', 'local', 'test', 'testing'], true);
         if ($envKey === '' && !empty($local['api_key'])) {
-            putenv('OE_TELEHEALTH_MHDC_API_KEY=' . $local['api_key']);
-            $_ENV['OE_TELEHEALTH_MHDC_API_KEY'] = $local['api_key'];
+            if ($allowFileKey) {
+                putenv('OE_TELEHEALTH_MHDC_API_KEY=' . $local['api_key']);
+                $_ENV['OE_TELEHEALTH_MHDC_API_KEY'] = $local['api_key'];
+            } else {
+                $this->logger->error('MHDC api_key in mhdc.local.php ignored in production; set OE_TELEHEALTH_MHDC_API_KEY');
+            }
         }
     }
 
@@ -87,6 +93,11 @@ class MhdcClient implements MhdcClientInterface
             throw new TelehealthLicenseException('MHDC meeting token response missing jwt or app_id.');
         }
         return $response;
+    }
+
+    public function syncSeats(array $payload): array
+    {
+        return $this->request('POST', '/api/telehealth/v1/license/seats', $payload);
     }
 
     /**

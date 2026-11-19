@@ -10,11 +10,13 @@ namespace Juggernaut\Modules\OeTelehealth8x8Jitsi\Service;
 
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\Exception\TelehealthPatientInviteException;
 use OpenEMR\Common\Database\QueryUtils;
+use Juggernaut\Modules\OeTelehealth8x8Jitsi\Util\ModulePaths;
+use Juggernaut\Modules\OeTelehealth8x8Jitsi\Util\PublicBaseUrl;
 use OpenEMR\Core\OEGlobalsBag;
 
 class PatientInviteService
 {
-    public const MODULE_PUBLIC = '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/public';
+    public const MODULE_PUBLIC = '/interface/modules/custom_modules/oe-module-telehealth-jse/public';
     public const SUBJECT = 'Join your telehealth visit';
 
     /**
@@ -112,12 +114,45 @@ class PatientInviteService
             return false;
         }
 
-        $row = QueryUtils::querySingleRow(
-            'SELECT id FROM module_oe_telehealth_patient_presence WHERE room_id = ? LIMIT 1',
-            [$room]
-        );
+        try {
+            $row = QueryUtils::querySingleRow(
+                'SELECT id FROM module_oe_telehealth_patient_presence WHERE room_id = ? LIMIT 1',
+                [$room]
+            );
+        } catch (\Throwable $e) {
+            return false;
+        }
 
         return is_array($row) && !empty($row['id']);
+    }
+
+    /**
+     * True when room_expires_at is set and in the past (H3).
+     */
+    public function isRoomExpired(string $room): bool
+    {
+        $room = trim($room);
+        if ($room === '') {
+            return true;
+        }
+        try {
+            $row = QueryUtils::querySingleRow(
+                'SELECT room_expires_at FROM module_oe_telehealth_patient_presence WHERE room_id = ? LIMIT 1',
+                [$room]
+            );
+        } catch (\Throwable $e) {
+            // Column may not exist pre-upgrade; treat as not expired.
+            return false;
+        }
+        if (!is_array($row)) {
+            return true;
+        }
+        $expires = trim((string) ($row['room_expires_at'] ?? ''));
+        if ($expires === '') {
+            return false;
+        }
+        $ts = strtotime($expires);
+        return $ts !== false && $ts < time();
     }
 
     /**
@@ -147,12 +182,22 @@ class PatientInviteService
             $name = 'pid ' . $pid;
         }
 
-        QueryUtils::sqlStatementThrowException(
-            'INSERT INTO module_oe_telehealth_patient_presence
-                (room_id, patient_name, patient_pid, is_present, created_at, last_updated)
-             VALUES (?, ?, ?, 0, NOW(), NOW())',
-            [$roomId, $name, $pid]
-        );
+        try {
+            QueryUtils::sqlStatementThrowException(
+                'INSERT INTO module_oe_telehealth_patient_presence
+                    (room_id, patient_name, patient_pid, is_present, room_expires_at, created_at, last_updated)
+                 VALUES (?, ?, ?, 0, DATE_ADD(NOW(), INTERVAL 24 HOUR), NOW(), NOW())',
+                [$roomId, $name, $pid]
+            );
+        } catch (\Throwable $e) {
+            // Pre-1.8.0 schema without room_expires_at
+            QueryUtils::sqlStatementThrowException(
+                'INSERT INTO module_oe_telehealth_patient_presence
+                    (room_id, patient_name, patient_pid, is_present, created_at, last_updated)
+                 VALUES (?, ?, ?, 0, NOW(), NOW())',
+                [$roomId, $name, $pid]
+            );
+        }
     }
 
     /**
