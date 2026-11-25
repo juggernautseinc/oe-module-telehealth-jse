@@ -46,7 +46,8 @@ ADD KEY `idx_link_sent_at` (`link_sent_at`);
 #IfNotTable module_oe_telehealth_8x8_jitsi
 CREATE TABLE IF NOT EXISTS `module_oe_telehealth_8x8_jitsi` (
 `id` int(11) NOT NULL AUTO_INCREMENT,
-`webhook_secret` text DEFAULT NULL,
+`webhook_secret` text,
+  `mhdc_install_api_key` text text DEFAULT NULL,
 `jaas_app_id` text DEFAULT NULL,
 `jaas_api_key` text DEFAULT NULL,
 `jaas_private_key` longtext DEFAULT NULL,

@@ -7,7 +7,7 @@
 
 $v_major = '1';
 $v_minor = '8';
-$v_patch = '0';
+$v_patch = '1';
 $v_tag = '';
 // Increment when shipping schema changes so Module Manager runs upgrade SQL.
-$v_database = 9;
+$v_database = 10;

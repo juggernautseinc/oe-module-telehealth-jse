@@ -415,6 +415,72 @@ class ModuleSettings
         }
     }
 
+
+    /**
+     * Per-install MHDC API key (C3). Prefer env OE_TELEHEALTH_MHDC_INSTALL_API_KEY.
+     */
+    public function getMhdcInstallApiKey(): string
+    {
+        $envValue = trim((string) getenv('OE_TELEHEALTH_MHDC_INSTALL_API_KEY'));
+        if ($envValue !== '') {
+            return $envValue;
+        }
+        $this->ensureMhdcInstallApiKeyColumn();
+        return $this->decryptSettingValue('mhdc_install_api_key');
+    }
+
+    public function hasMhdcInstallApiKey(): bool
+    {
+        return $this->getMhdcInstallApiKey() !== '';
+    }
+
+    public function saveMhdcInstallApiKey(string $secret): bool
+    {
+        $secret = trim($secret);
+        if ($secret === '') {
+            return false;
+        }
+        try {
+            $this->ensureMhdcInstallApiKeyColumn();
+            $encrypted = $this->crypto->encryptForDatabase($secret);
+            $current = $this->getRawSettingsRow();
+            $rowId = isset($current['id']) ? (int) $current['id'] : 0;
+            if ($rowId > 0) {
+                QueryUtils::sqlStatementThrowException(
+                    'UPDATE module_oe_telehealth_8x8_jitsi SET mhdc_install_api_key = ? WHERE id = ?',
+                    [$encrypted, $rowId]
+                );
+            } else {
+                QueryUtils::sqlStatementThrowException(
+                    'INSERT INTO module_oe_telehealth_8x8_jitsi (mhdc_install_api_key, license_status) VALUES (?, ?)',
+                    [$encrypted, 'unconfigured']
+                );
+            }
+            return true;
+        } catch (\Exception $e) {
+            $this->logger->error('Error saving MHDC install API key', ['error' => $e->getMessage()]);
+            return false;
+        }
+    }
+
+    private bool $mhdcInstallKeyColumnEnsured = false;
+
+    private function ensureMhdcInstallApiKeyColumn(): void
+    {
+        if ($this->mhdcInstallKeyColumnEnsured) {
+            return;
+        }
+        $this->mhdcInstallKeyColumnEnsured = true;
+        try {
+            QueryUtils::sqlStatementThrowException(
+                'ALTER TABLE module_oe_telehealth_8x8_jitsi ADD COLUMN mhdc_install_api_key TEXT NULL',
+                []
+            );
+        } catch (\Throwable $e) {
+            // column exists
+        }
+    }
+
     public function getCredentialMode(): string
     {
         $row = $this->getLicenseRow();
@@ -429,6 +495,7 @@ class ModuleSettings
             'jaas_app_id',
             'jaas_private_key',
             'webhook_secret',
+            'mhdc_install_api_key',
         ];
         if (!in_array($columnName, $allowedColumns, true)) {
             return '';

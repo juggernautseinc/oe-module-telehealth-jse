@@ -70,4 +70,10 @@ interface MhdcClientInterface
      * @return array{ok?: bool, seat_quantity?: int, subscription_id?: string|null}
      */
     public function syncSeats(array $payload): array;
+
+    /**
+     * @return array{install_api_key?: string, has_install_credential?: bool, rotated?: bool}
+     */
+    public function claimInstallCredential(string $installUuid, bool $rotate = false): array;
 }
+

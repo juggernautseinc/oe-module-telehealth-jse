@@ -757,3 +757,7 @@ Release notes:
 - Patient join tokens support `room_expires_at` (24h default)
 - Webhook HMAC verification centralized; presence updates only for known rooms
 - JWT feature flags follow module settings; shorter token lifetime
+
+## Per-install MHDC API keys (C3)
+
+After license bind, the module claims a per-install key from MHDC (`/api/telehealth/v1/license/credentials/claim`) and stores it encrypted as `mhdc_install_api_key`. Requests send `X-Telehealth-Install-Uuid` + `X-Telehealth-Install-Key`. The shared `OE_TELEHEALTH_MHDC_API_KEY` remains for bootstrap until MHDC sets `TELEHEALTH_REQUIRE_INSTALL_KEY=1`.
