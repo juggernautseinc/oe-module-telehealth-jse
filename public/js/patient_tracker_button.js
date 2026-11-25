@@ -1,19 +1,19 @@
 /**
- * Flow Board telehealth camera icons.
+ * Flow Board telehealth camera icons — invite email only.
  *
- * Blue camera  = no invite yet (click queues email)
- * Green camera = invite already queued or sent
- * Tooltip      = queue time + sent/not sent
+ * Blue camera    = no invite yet (click queues email)
+ * Amber camera   = invite queued in email_queue but not sent yet
+ * Green camera   = invite email sent
+ * Red camera     = invite send error
  *
- * Scripts are injected in <head> via ScriptFilterEvent before the Flow Board
- * table is AJAX-rendered, so we observe DOM mutations and re-hook drawTable.
+ * Provider session start + arrived/encounter gate is NOT on this button.
+ * That lives on Direct Telehealth (patient chart) via session_ready.php.
  */
 (function () {
+    const HANDLER_VERSION = 'invite-only-v2';
     const H = (typeof TelehealthFlowboardHelpers !== 'undefined') ? TelehealthFlowboardHelpers : null;
 
     function moduleBase() {
-        // Resolve module root from this script's path. Must index pathname only
-        // (not full URL), otherwise invite API URLs become 404s.
         const marker = '/interface/modules/custom_modules/oe-module-telehealth-jse/';
         const scripts = document.getElementsByTagName('script');
         for (let i = 0; i < scripts.length; i++) {
@@ -25,7 +25,6 @@
                 const pathname = new URL(src, window.location.origin).pathname;
                 const idx = pathname.indexOf(marker);
                 if (idx >= 0) {
-                    // Keep trailing module folder, drop anything after it (e.g. /public/js/...)
                     return pathname.substring(0, idx + marker.length - 1);
                 }
             } catch (e) {
@@ -41,11 +40,8 @@
     const BASE = moduleBase();
     const BATCH_URL = BASE + '/public/api/invite_status_batch.php';
     const INVITE_URL = BASE + '/public/api/invite.php';
-    const READY_URL = BASE + '/public/api/session_ready.php';
-    const START_URL = BASE + '/public/index.php';
 
     let refreshTimer = null;
-    let hooked = false;
 
     function csrfToken() {
         const candidates = [];
@@ -62,7 +58,6 @@
                 candidates.push(el.value);
             }
         });
-        // parent/opener frames sometimes hold the token
         try {
             if (window.parent && window.parent !== window && window.parent.csrf_token_js) {
                 candidates.push(window.parent.csrf_token_js);
@@ -104,36 +99,98 @@
     function paintButton(btn, invite) {
         const state = H
             ? H.cameraButtonState(invite)
-            : {
-                invited: !!(invite && invite.invited),
-                colorClass: invite && invite.invited ? 'btn-success' : 'btn-primary',
-                title: buildTooltip(invite),
-                dataInvited: invite && invite.invited ? '1' : '0',
-                dataSent: invite && invite.sent ? '1' : '0',
-            };
-        btn.classList.remove('btn-primary', 'btn-success', 'btn-danger', 'btn-info', 'btn-secondary');
+            : (function () {
+                const invited = !!(invite && invite.invited);
+                const sent = !!(invite && invite.sent);
+                const errored = !!(invite && invite.error);
+                let colorClass = 'btn-primary';
+                let label = 'invite';
+                if (sent) {
+                    colorClass = 'btn-success';
+                    label = 'invited';
+                } else if (errored) {
+                    colorClass = 'btn-danger';
+                    label = 'error';
+                } else if (invited) {
+                    colorClass = 'btn-warning';
+                    label = 'queued';
+                }
+                return {
+                    invited: invited,
+                    colorClass: colorClass,
+                    title: buildTooltip(invite),
+                    label: label,
+                    dataInvited: invited ? '1' : '0',
+                    dataSent: sent ? '1' : '0',
+                };
+            })();
+        btn.classList.remove('btn-primary', 'btn-success', 'btn-warning', 'btn-danger', 'btn-info', 'btn-secondary');
         btn.classList.add(state.colorClass);
         btn.setAttribute('title', state.title);
         btn.setAttribute('data-invited', state.dataInvited);
         btn.setAttribute('data-sent', state.dataSent);
+        btn.setAttribute('aria-label', state.label === 'invited'
+            ? 'Telehealth invite sent'
+            : (state.label === 'queued'
+                ? 'Telehealth invite queued'
+                : 'Queue telehealth invite email'));
+        let labelEl = btn.querySelector('.telehealth-cam-label');
+        if (!labelEl) {
+            labelEl = document.createElement('span');
+            labelEl.className = 'telehealth-cam-label';
+            btn.appendChild(labelEl);
+        }
+        labelEl.textContent = ' ' + (state.label || 'invite');
         if (invite && invite.datetime_queued) {
             btn.setAttribute('data-queued-at', invite.datetime_queued);
         }
     }
 
+    function onCameraClick(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        const btn = e.currentTarget;
+        const pid = parseInt(btn.getAttribute('data-pid') || '0', 10);
+        if (pid <= 0) {
+            window.alert('Missing patient id on telehealth invite button.');
+            return;
+        }
+        handleCameraClick(btn, pid);
+    }
+
+    function bindCameraClick(btn) {
+        if (btn.getAttribute('data-th-handler') === HANDLER_VERSION) {
+            return;
+        }
+        // Replace any prior gate/start handlers from older script versions.
+        btn.removeEventListener('click', onCameraClick);
+        btn.addEventListener('click', onCameraClick);
+        btn.setAttribute('data-th-handler', HANDLER_VERSION);
+    }
+
     function ensureButton(row, pid) {
         let btn = row.querySelector('.telehealth-camera-btn');
-        if (btn) {
-            return btn;
+        if (!btn) {
+            btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-sm btn-primary ml-1 telehealth-camera-btn';
+            btn.innerHTML = '<i class="fa fa-envelope" aria-hidden="true"></i><span class="telehealth-cam-label"> invite</span>';
+            btn.style.whiteSpace = 'nowrap';
+            btn.setAttribute('aria-label', 'Queue telehealth invite email');
+            btn.setAttribute('data-pid', String(pid));
+
+            const cells = row.querySelectorAll('td');
+            let target = null;
+            if (cells.length > 1) {
+                target = cells[1];
+            } else if (cells.length > 0) {
+                target = cells[0];
+            } else {
+                target = row;
+            }
+            target.appendChild(btn);
         }
 
-        btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'btn btn-sm btn-primary ml-1 telehealth-camera-btn';
-        // Use both FA4 and FA5 classes + text fallback so icon is visible across themes.
-        btn.innerHTML = '<i class="fa fa-video-camera fa-video" aria-hidden="true"></i><span class="telehealth-cam-label"> cam</span>';
-        btn.style.whiteSpace = 'nowrap';
-        btn.setAttribute('aria-label', 'Telehealth invite');
         btn.setAttribute('data-pid', String(pid));
         const pcEid = parseInt(row.getAttribute('data-appteid') || row.getAttribute('data-eid') || '0', 10);
         if (pcEid > 0) {
@@ -143,23 +200,7 @@
         if (apptStatus !== '') {
             btn.setAttribute('data-apptstatus', apptStatus);
         }
-        btn.addEventListener('click', function (e) {
-            e.preventDefault();
-            e.stopPropagation();
-            handleCameraClick(btn, pid);
-        });
-
-        const cells = row.querySelectorAll('td');
-        // Patient column is typically index 1 when PID is shown.
-        let target = null;
-        if (cells.length > 1) {
-            target = cells[1];
-        } else if (cells.length > 0) {
-            target = cells[0];
-        } else {
-            target = row;
-        }
-        target.appendChild(btn);
+        bindCameraClick(btn);
         return btn;
     }
 
@@ -195,7 +236,6 @@
 
         const batchParams = new URLSearchParams({
             pids: pids.join(','),
-            // Flow Board status poll must not reset OpenEMR idle timeout.
             skip_timeout_reset: '1',
         });
         fetch(BATCH_URL + '?' + batchParams.toString(), {
@@ -217,7 +257,7 @@
                     paintButton(btn, data.patients[pidKey].invite || null);
                 });
             })
-            .catch((err) => console.error('Telehealth camera status failed', err));
+            .catch((err) => console.error('Telehealth invite status failed', err));
     }
 
     function scheduleRefresh(delay) {
@@ -230,73 +270,19 @@
         }, typeof delay === 'number' ? delay : 300);
     }
 
-    function rowPcEid(btn) {
-        const fromBtn = parseInt(btn.getAttribute('data-pc-eid') || '0', 10);
-        if (fromBtn > 0) {
-            return fromBtn;
-        }
-        const row = btn.closest('tr');
-        if (!row) {
-            return 0;
-        }
-        return parseInt(row.getAttribute('data-appteid') || row.getAttribute('data-eid') || '0', 10);
-    }
-
-    function checkSessionReady(pid, pcEid) {
-        let url = READY_URL + '?pid=' + encodeURIComponent(String(pid));
-        if (pcEid > 0) {
-            url += '&pc_eid=' + encodeURIComponent(String(pcEid));
-        }
-        return fetch(url, {
-            method: 'GET',
-            credentials: 'same-origin',
-            headers: { Accept: 'application/json' },
-        }).then(async (r) => {
-            const data = await r.json().catch(() => ({}));
-            if (!r.ok) {
-                throw new Error(data.message || ('HTTP ' + r.status));
-            }
-            return data;
-        });
-    }
-
-    function warnGateFailed(gate) {
-        const msg = H
-            ? H.buildSessionGateWarning(gate)
-            : (gate && gate.message) ||
-              'Cannot start telehealth session yet. Patient must be arrived and have an active encounter.';
-        window.alert(msg);
-    }
-
-    function openSession(pid) {
-        if (typeof top !== 'undefined' && typeof top.restoreSession === 'function') {
-            top.restoreSession();
-        }
-        window.open(START_URL + '?patient_id=' + encodeURIComponent(String(pid)), '_blank');
-    }
-
+    /**
+     * Flow Board button is front-desk invite only. Never calls session_ready.
+     */
     function handleCameraClick(btn, pid) {
         if (typeof top !== 'undefined' && typeof top.restoreSession === 'function') {
             top.restoreSession();
         }
 
-        const pcEid = rowPcEid(btn);
         btn.disabled = true;
-        checkSessionReady(pid, pcEid)
-            .then((gate) => {
-                const ok = H ? H.canStartSessionFromGate(gate) : !!(gate && gate.ok);
-                if (!ok) {
-                    warnGateFailed(gate);
-                    return null;
-                }
-                // Conditions met: queue invite if needed, then open provider session.
-                return queueInvite(btn, pid, { silentIfAlready: true }).then(() => {
-                    openSession(pid);
-                });
-            })
+        queueInvite(btn, pid, { silentIfAlready: false })
             .catch((err) => {
                 console.error(err);
-                window.alert(err.message || 'Unable to verify telehealth start conditions.');
+                window.alert(err.message || 'Unable to queue telehealth invite.');
             })
             .finally(() => {
                 btn.disabled = false;
@@ -317,9 +303,16 @@
             top.restoreSession();
         }
 
+        const token = csrfToken();
+        if (!token) {
+            return Promise.reject(new Error(
+                'Security token missing. Reload Flow Board (full page refresh) and try again.'
+            ));
+        }
+
         const body = new URLSearchParams();
         body.set('pid', String(pid));
-        body.set('csrf_token_form', csrfToken());
+        body.set('csrf_token_form', token);
 
         return fetch(INVITE_URL, {
             method: 'POST',
@@ -374,7 +367,6 @@
                 return ret;
             };
         }
-        hooked = window.__telehealthDrawHooked || window.__telehealthRefreshHooked;
     }
 
     function observeTable() {
@@ -394,7 +386,6 @@
         setupHooks();
         observeTable();
         scheduleRefresh(100);
-        // Keep trying briefly while Flow Board AJAX loads
         let tries = 0;
         const boot = setInterval(function () {
             tries += 1;

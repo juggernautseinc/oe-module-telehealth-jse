@@ -52,14 +52,43 @@
         return 'Invite queued at ' + queuedAt + ' (not sent yet)';
     }
 
+    function cameraButtonLabel(invite) {
+        var sent = !!(invite && invite.sent);
+        var errored = !!(invite && invite.error);
+        var invited = !!(invite && invite.invited);
+        if (sent) {
+            return 'invited';
+        }
+        if (errored) {
+            return 'error';
+        }
+        if (invited) {
+            return 'queued';
+        }
+        return 'invite';
+    }
+
     function cameraButtonState(invite) {
         var invited = !!(invite && invite.invited);
+        var sent = !!(invite && invite.sent);
+        var errored = !!(invite && invite.error);
+        // Green only when the meeting link email was actually sent.
+        // Queued-but-not-sent = warning (amber); error = danger; none = blue.
+        var colorClass = 'btn-primary';
+        if (sent) {
+            colorClass = 'btn-success';
+        } else if (errored) {
+            colorClass = 'btn-danger';
+        } else if (invited) {
+            colorClass = 'btn-warning';
+        }
         return {
             invited: invited,
-            colorClass: invited ? 'btn-success' : 'btn-primary',
+            colorClass: colorClass,
             title: buildInviteTooltip(invite),
+            label: cameraButtonLabel(invite),
             dataInvited: invited ? '1' : '0',
-            dataSent: invite && invite.sent ? '1' : '0',
+            dataSent: sent ? '1' : '0',
         };
     }
 
@@ -122,6 +151,7 @@
         isTelehealthRowLike: isTelehealthRowLike,
         buildInviteTooltip: buildInviteTooltip,
         cameraButtonState: cameraButtonState,
+        cameraButtonLabel: cameraButtonLabel,
         shouldQueueInviteOnClick: shouldQueueInviteOnClick,
         buildSessionGateWarning: buildSessionGateWarning,
         canStartSessionFromGate: canStartSessionFromGate,

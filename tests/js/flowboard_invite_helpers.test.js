@@ -34,10 +34,11 @@ test('camera blue when no invite', () => {
   const s = H.cameraButtonState(null);
   assert.strictEqual(s.colorClass, 'btn-primary');
   assert.strictEqual(s.dataInvited, '0');
+  assert.strictEqual(s.label, 'invite');
   assert.ok(s.title.toLowerCase().includes('click'));
 });
 
-test('camera green when queued or sent', () => {
+test('camera amber when queued, green only when sent', () => {
   const q = H.cameraButtonState({
     invited: true,
     sent: false,
@@ -49,8 +50,18 @@ test('camera green when queued or sent', () => {
     datetime_queued: '2026-08-25 09:00:00',
     datetime_sent: '2026-08-25 09:05:00',
   });
-  assert.strictEqual(q.colorClass, 'btn-success');
+  const e = H.cameraButtonState({
+    invited: true,
+    sent: false,
+    error: true,
+    datetime_queued: '2026-08-25 09:00:00',
+  });
+  assert.strictEqual(q.colorClass, 'btn-warning');
+  assert.strictEqual(q.label, 'queued');
   assert.strictEqual(s.colorClass, 'btn-success');
+  assert.strictEqual(s.label, 'invited');
+  assert.strictEqual(e.colorClass, 'btn-danger');
+  assert.strictEqual(e.label, 'error');
   assert.ok(q.title.includes('queued'));
   assert.ok(s.title.includes('sent'));
 });

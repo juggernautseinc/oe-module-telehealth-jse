@@ -23,5 +23,7 @@ $settingsUrl = $webroot
         src="<?php echo attr($settingsUrl); ?>"
         title="<?php echo xla('Telehealth Settings'); ?>"
         style="border:none;min-height:70vh;height:100%;width:100%;"
+        referrerpolicy="no-referrer-when-downgrade"
+        allow="payment *; clipboard-write *"
     ></iframe>
 </div>

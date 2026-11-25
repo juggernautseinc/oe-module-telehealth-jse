@@ -56,6 +56,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     $action = trim((string) ($_POST['license_action'] ?? 'save_settings'));
+    $openExternal = !empty($_POST['open_external'])
+        || in_array($action, ['start_checkout', 'billing_portal'], true);
 
     try {
         if ($action === 'start_checkout') {
@@ -68,8 +70,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!RedirectAllowlist::isAllowed($checkoutUrl)) {
                 throw new TelehealthLicenseException('Checkout URL host is not allowed.');
             }
-            header('Location: ' . $checkoutUrl);
-            exit;
+            // Prefer HTML launcher over bare 302: Module Manager iframe + target=_blank
+            // often leaves a blank tab when only Location is sent.
+            telehealthRedirectExternal($checkoutUrl, (string) xl('Opening Stripe Checkout…'));
         }
 
         if ($action === 'refresh_status') {
@@ -96,8 +99,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!RedirectAllowlist::isAllowed($portalUrl)) {
                 throw new TelehealthLicenseException('Billing portal URL host is not allowed.');
             }
-            header('Location: ' . $portalUrl);
-            exit;
+            telehealthRedirectExternal($portalUrl, (string) xl('Opening Stripe billing portal…'));
         } else {
             $appId = trim((string) ($_POST['jaas_app_id'] ?? ''));
             $apiKey = trim((string) ($_POST['jaas_api_key'] ?? ''));
@@ -138,9 +140,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     } catch (TelehealthLicenseException $e) {
         $errorMessage = $e->getMessage();
+        if (!empty($openExternal)) {
+            telehealthExternalErrorPage($errorMessage);
+        }
     } catch (\Throwable $e) {
         $errorMessage = xlt('Unexpected error while processing telehealth settings.');
         error_log('telehealth settings error: ' . $e->getMessage());
+        if (!empty($openExternal)) {
+            telehealthExternalErrorPage((string) $errorMessage . ' ' . $e->getMessage());
+        }
     }
 }
 
@@ -184,3 +192,55 @@ echo $twig->render('settings.html.twig', [
         ''
     ),
 ]);
+
+/**
+ * Open an external billing URL in the current browsing context (new tab when form target=_blank).
+ * Uses meta refresh + JS replace so Stripe is not blocked inside Module Manager iframes.
+ */
+function telehealthExternalErrorPage(string $message): never
+{
+    $escMsg = htmlspecialchars($message, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    header('Content-Type: text/html; charset=utf-8');
+    header('Cache-Control: no-store, no-cache, must-revalidate');
+    echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+        . '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        . '<title>' . htmlspecialchars((string) xl('Billing error'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</title>'
+        . '<style>body{font:16px/1.45 system-ui,sans-serif;margin:2rem;color:#222;max-width:40rem}'
+        . '.err{background:#f8d7da;border:1px solid #f5c2c7;color:#842029;padding:1rem;border-radius:.5rem}</style>'
+        . '</head><body>'
+        . '<h1>' . htmlspecialchars((string) xl('Could not open Stripe billing'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . '</h1>'
+        . '<div class="err">' . $escMsg . '</div>'
+        . '<p>' . htmlspecialchars(
+            (string) xl('Close this tab, fix the issue (MHDC API key / network), then try again from Telehealth Settings.'),
+            ENT_QUOTES | ENT_SUBSTITUTE,
+            'UTF-8'
+        ) . '</p>'
+        . '</body></html>';
+    exit;
+}
+
+function telehealthRedirectExternal(string $url, string $message): never
+{
+    $safeUrl = $url;
+    $jsonUrl = json_encode($safeUrl, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
+    $escMsg = htmlspecialchars($message, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    $escHref = htmlspecialchars($safeUrl, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+
+    header('Content-Type: text/html; charset=utf-8');
+    header('Cache-Control: no-store, no-cache, must-revalidate');
+    header('Referrer-Policy: no-referrer');
+    echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+        . '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        . '<meta http-equiv="refresh" content="0;url=' . $escHref . '">'
+        . '<title>' . $escMsg . '</title>'
+        . '<style>body{font:16px/1.4 system-ui,sans-serif;margin:2rem;color:#222}'
+        . 'a{color:#0d6efd}</style></head><body>'
+        . '<p>' . $escMsg . '</p>'
+        . '<p><a id="th-continue" rel="noopener noreferrer" href="' . $escHref . '">'
+        . htmlspecialchars((string) xl('Continue to Stripe'), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8')
+        . '</a></p>'
+        . '<script>(function(){var u=' . $jsonUrl . ';try{window.location.replace(u);}catch(e)'
+        . '{window.location.href=u;}})();</script>'
+        . '</body></html>';
+    exit;
+}

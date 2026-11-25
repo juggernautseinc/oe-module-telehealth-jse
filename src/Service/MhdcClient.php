@@ -31,10 +31,16 @@ class MhdcClient implements MhdcClientInterface
         $this->baseUrl = rtrim($baseUrl ?: ($envBase !== '' ? $envBase : self::DEFAULT_BASE_URL), '/');
         $this->logger = $logger ?? new SystemLogger();
 
-        // Prefer process env. File api_key only when OE_TELEHEALTH_ENV is non-production (C4).
+        // Prefer process env. File api_key only for non-production / local Docker hosts (C4).
         $envKey = trim((string) getenv('OE_TELEHEALTH_MHDC_API_KEY'));
-        $appEnv = strtolower(trim((string) (getenv('OE_TELEHEALTH_ENV') ?: getenv('APP_ENV') ?: 'production')));
-        $allowFileKey = in_array($appEnv, ['dev', 'development', 'local', 'test', 'testing'], true);
+        $appEnvRaw = getenv('OE_TELEHEALTH_ENV') ?: getenv('APP_ENV') ?: '';
+        $appEnv = strtolower(trim((string) $appEnvRaw));
+        if ($appEnv === '') {
+            // Unset env: treat as production unless request is clearly local dev.
+            $appEnv = $this->isLocalDevHost() ? 'local' : 'production';
+        }
+        $allowFileKey = in_array($appEnv, ['dev', 'development', 'local', 'test', 'testing'], true)
+            || getenv('OE_TELEHEALTH_ALLOW_LOCAL_MHDC_KEY') === '1';
         if ($envKey === '' && !empty($local['api_key'])) {
             if ($allowFileKey) {
                 putenv('OE_TELEHEALTH_MHDC_API_KEY=' . $local['api_key']);
@@ -56,6 +62,40 @@ class MhdcClient implements MhdcClientInterface
         }
         $cfg = include $path;
         return is_array($cfg) ? $cfg : [];
+    }
+
+    /**
+     * True for local Docker / workstation hosts (not production clinic domains).
+     */
+    private function isLocalDevHost(): bool
+    {
+        $host = strtolower((string) ($_SERVER['HTTP_HOST'] ?? $_SERVER['SERVER_NAME'] ?? ''));
+        $host = preg_replace('/:\d+$/', '', $host) ?: $host;
+        if ($host === '' || $host === 'localhost' || $host === '::1') {
+            return true;
+        }
+        if (str_ends_with($host, '.localhost') || str_ends_with($host, '.local')) {
+            return true;
+        }
+        if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $long = ip2long($host);
+            // loopback 127.0.0.0/8 and RFC1918 private ranges used by local Docker
+            if ($long !== false) {
+                if (($long & 0xFF000000) === 0x7F000000) {
+                    return true;
+                }
+                if (($long & 0xFF000000) === 0x0A000000) {
+                    return true;
+                }
+                if (($long & 0xFFF00000) === 0xAC100000) {
+                    return true;
+                }
+                if (($long & 0xFFFF0000) === 0xC0A80000) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public function startCheckout(array $payload): array

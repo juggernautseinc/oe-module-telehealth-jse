@@ -85,17 +85,35 @@ try {
         $result = $inviteService->queueInviteIfNeeded($pid);
         $presence = $providerController->getPatientPresenceStatus($inviteService->buildLocalRoomId($pid));
         $waiting = is_array($presence) && (int) ($presence['is_present'] ?? 0) === 1;
+        $invite = $result['status'];
+        $recipient = (string) ($result['recipient'] ?? $invite['recipient'] ?? '');
+
+        if (!empty($result['queued_now'])) {
+            if (!empty($invite['sent'])) {
+                $message = xl('Telehealth meeting link was emailed to the patient.');
+            } else {
+                $message = xl('Telehealth invite was placed in the email queue and will send shortly.');
+            }
+            if ($recipient !== '') {
+                $message .= ' (' . $recipient . ')';
+            }
+        } elseif (!empty($invite['sent'])) {
+            $message = xl('Telehealth invite was already sent for this meeting.');
+            if ($recipient !== '') {
+                $message .= ' (' . $recipient . ')';
+            }
+        } else {
+            $message = xl('Telehealth invite was already queued for this meeting.');
+        }
 
         $respond(200, [
             'status' => 'success',
             'pid' => $pid,
             'queued_now' => $result['queued_now'],
-            'invite' => $result['status'],
+            'invite' => $invite,
             'join_url' => $result['join_url'],
             'patient_waiting' => $waiting,
-            'message' => $result['queued_now']
-                ? xl('Telehealth invite placed in the email queue.')
-                : xl('Telehealth invite was already queued or sent for this meeting.'),
+            'message' => $message,
         ]);
     }
 

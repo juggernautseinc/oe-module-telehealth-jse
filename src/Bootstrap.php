@@ -129,11 +129,11 @@ class Bootstrap
 
         $modulePublic = $this->modulePublicPath();
         if ($is_main_page) {
-            echo '<script src="' . attr($modulePublic . '/js/patient_presence_tracker.js') . '"></script>';
+            echo '<script src="' . attr($this->versionedPublicJs('patient_presence_tracker.js')) . '"></script>';
         }
         if ($is_patient_tracker) {
-            echo '<script src="' . attr($modulePublic . '/js/flowboard_invite_helpers.js') . '"></script>';
-            echo '<script src="' . attr($modulePublic . '/js/patient_tracker_button.js') . '"></script>';
+            echo '<script src="' . attr($this->versionedPublicJs('flowboard_invite_helpers.js')) . '"></script>';
+            echo '<script src="' . attr($this->versionedPublicJs('patient_tracker_button.js')) . '"></script>';
         }
     }
 
@@ -159,11 +159,21 @@ class Bootstrap
             return;
         }
 
-        $base = $this->modulePublicPath() . '/js';
         $scripts = $event->getScripts();
-        $scripts[] = $base . '/flowboard_invite_helpers.js';
-        $scripts[] = $base . '/patient_tracker_button.js';
+        $scripts[] = $this->versionedPublicJs('flowboard_invite_helpers.js');
+        $scripts[] = $this->versionedPublicJs('patient_tracker_button.js');
         $event->setScripts($scripts);
+    }
+
+    /**
+     * Public JS URL with mtime cache-buster so Flow Board never keeps a gated click handler.
+     */
+    private function versionedPublicJs(string $file): string
+    {
+        $web = $this->modulePublicPath() . '/js/' . ltrim($file, '/');
+        $fs = dirname(__DIR__) . '/public/js/' . ltrim($file, '/');
+        $ver = is_file($fs) ? (string) filemtime($fs) : (string) time();
+        return $web . '?v=' . rawurlencode($ver);
     }
 
     public function addTelehealthSettingsMenuItem(MenuEvent $event): MenuEvent
