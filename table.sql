@@ -47,7 +47,7 @@ ADD KEY `idx_link_sent_at` (`link_sent_at`);
 CREATE TABLE IF NOT EXISTS `module_oe_telehealth_8x8_jitsi` (
 `id` int(11) NOT NULL AUTO_INCREMENT,
 `webhook_secret` text,
-  `mhdc_install_api_key` text text DEFAULT NULL,
+`mhdc_install_api_key` text DEFAULT NULL,
 `jaas_app_id` text DEFAULT NULL,
 `jaas_api_key` text DEFAULT NULL,
 `jaas_private_key` longtext DEFAULT NULL,
@@ -75,6 +75,11 @@ ADD COLUMN `jaas_private_key` longtext DEFAULT NULL;
 #IfMissingColumn module_oe_telehealth_8x8_jitsi webhook_secret
 ALTER TABLE `module_oe_telehealth_8x8_jitsi`
 ADD COLUMN `webhook_secret` text DEFAULT NULL;
+#EndIf
+
+#IfMissingColumn module_oe_telehealth_8x8_jitsi mhdc_install_api_key
+ALTER TABLE `module_oe_telehealth_8x8_jitsi`
+ADD COLUMN `mhdc_install_api_key` text DEFAULT NULL;
 #EndIf
 
 #IfMissingColumn module_oe_telehealth_8x8_jitsi created_at
