@@ -112,10 +112,11 @@ class MhdcClient implements MhdcClientInterface
     {
         $query = http_build_query(['install_uuid' => $installUuid]);
         $status = $this->request('GET', '/api/telehealth/v1/license/status?' . $query);
-        // C3: claim per-install key once when license exists and clinic has none stored.
+        // C3: claim per-install key once when clinic has none stored.
+        // Include unconfigured so registration can bootstrap install auth before Checkout completes.
         $settings = new ModuleSettings();
         $licStatus = (string) ($status['status'] ?? '');
-        $eligible = in_array($licStatus, ['trialing', 'active', 'checkout_pending'], true);
+        $eligible = in_array($licStatus, ['unconfigured', 'trialing', 'active', 'checkout_pending'], true);
         if ($eligible && !$settings->hasMhdcInstallApiKey()) {
             try {
                 $rotate = !empty($status['has_install_credential']);
