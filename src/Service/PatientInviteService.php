@@ -9,12 +9,14 @@
 namespace Juggernaut\Modules\OeTelehealth8x8Jitsi\Service;
 
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\Exception\TelehealthPatientInviteException;
+use Juggernaut\Modules\OeTelehealth8x8Jitsi\Util\ModulePaths;
+use Juggernaut\Modules\OeTelehealth8x8Jitsi\Util\PublicBaseUrl;
 use OpenEMR\Common\Database\QueryUtils;
 use OpenEMR\Core\OEGlobalsBag;
 
 class PatientInviteService
 {
-    public const MODULE_PUBLIC = '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/public';
+    public const MODULE_PUBLIC = '/interface/modules/custom_modules/oe-module-telehealth-jse/public';
     public const SUBJECT = 'Join your telehealth visit';
 
     /**
@@ -112,12 +114,45 @@ class PatientInviteService
             return false;
         }
 
-        $row = QueryUtils::querySingleRow(
-            'SELECT id FROM module_oe_telehealth_patient_presence WHERE room_id = ? LIMIT 1',
-            [$room]
-        );
+        try {
+            $row = QueryUtils::querySingleRow(
+                'SELECT id FROM module_oe_telehealth_patient_presence WHERE room_id = ? LIMIT 1',
+                [$room]
+            );
+        } catch (\Throwable $e) {
+            return false;
+        }
 
         return is_array($row) && !empty($row['id']);
+    }
+
+    /**
+     * True when room_expires_at is set and in the past (H3).
+     */
+    public function isRoomExpired(string $room): bool
+    {
+        $room = trim($room);
+        if ($room === '') {
+            return true;
+        }
+        try {
+            $row = QueryUtils::querySingleRow(
+                'SELECT room_expires_at FROM module_oe_telehealth_patient_presence WHERE room_id = ? LIMIT 1',
+                [$room]
+            );
+        } catch (\Throwable $e) {
+            // Column may not exist pre-upgrade; treat as not expired.
+            return false;
+        }
+        if (!is_array($row)) {
+            return true;
+        }
+        $expires = trim((string) ($row['room_expires_at'] ?? ''));
+        if ($expires === '') {
+            return false;
+        }
+        $ts = strtotime($expires);
+        return $ts !== false && $ts < time();
     }
 
     /**
@@ -147,12 +182,22 @@ class PatientInviteService
             $name = 'pid ' . $pid;
         }
 
-        QueryUtils::sqlStatementThrowException(
-            'INSERT INTO module_oe_telehealth_patient_presence
-                (room_id, patient_name, patient_pid, is_present, created_at, last_updated)
-             VALUES (?, ?, ?, 0, NOW(), NOW())',
-            [$roomId, $name, $pid]
-        );
+        try {
+            QueryUtils::sqlStatementThrowException(
+                'INSERT INTO module_oe_telehealth_patient_presence
+                    (room_id, patient_name, patient_pid, is_present, room_expires_at, created_at, last_updated)
+                 VALUES (?, ?, ?, 0, DATE_ADD(NOW(), INTERVAL 24 HOUR), NOW(), NOW())',
+                [$roomId, $name, $pid]
+            );
+        } catch (\Throwable $e) {
+            // Pre-1.8.0 schema without room_expires_at
+            QueryUtils::sqlStatementThrowException(
+                'INSERT INTO module_oe_telehealth_patient_presence
+                    (room_id, patient_name, patient_pid, is_present, created_at, last_updated)
+                 VALUES (?, ?, ?, 0, NOW(), NOW())',
+                [$roomId, $name, $pid]
+            );
+        }
     }
 
     /**
@@ -235,19 +280,23 @@ class PatientInviteService
             throw new TelehealthPatientInviteException(xl('Meeting room is missing.'));
         }
 
-        $httpsOn = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-            || ((string) ($_SERVER['SERVER_PORT'] ?? '') === '443')
-            || (strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https');
-        $scheme = $httpsOn ? 'https' : 'http';
-        $host = (string) ($_SERVER['HTTP_HOST'] ?? '');
-        if ($host === '') {
+        $base = PublicBaseUrl::resolve();
+        if ($base === '') {
             throw new TelehealthPatientInviteException(xl('Unable to build meeting link: missing host.'));
         }
 
-        $webroot = (string) (OEGlobalsBag::getInstance()->get('webroot') ?? '');
-        $path = rtrim($webroot, '/') . self::MODULE_PUBLIC . '/patient.php';
+        // Build /interface/modules/.../public path. Only prefix webroot when the
+        // current request is actually under that webroot (some Docker layouts set
+        // webroot=/openemr while the browser hits http://localhost:8300/interface/...).
+        $webroot = rtrim((string) (OEGlobalsBag::getInstance()->get('webroot') ?? ''), '/');
+        $relative = '/interface/modules/custom_modules/' . ModulePaths::moduleDirectoryName() . '/public';
+        $scriptName = (string) ($_SERVER['SCRIPT_NAME'] ?? '');
+        $publicPath = $relative;
+        if ($webroot !== '' && $webroot !== '/' && $scriptName !== '' && str_starts_with($scriptName, $webroot . '/')) {
+            $publicPath = $webroot . $relative;
+        }
 
-        return $scheme . '://' . $host . $path . '?q=' . rawurlencode($room);
+        return rtrim($base, '/') . $publicPath . '/patient.php?q=' . rawurlencode($room);
     }
 
     /**
@@ -373,12 +422,15 @@ class PatientInviteService
         }
 
         $this->queueMeetingInviteEmail($patient, $joinUrl, $localRoom);
+        // Best-effort: flush email_queue immediately so Flow Board can go green without waiting.
+        $this->tryFlushEmailQueue();
         $status = $this->getInviteStatus($pid, $localRoom);
 
         return [
             'queued_now' => true,
             'status' => $status,
             'join_url' => $joinUrl,
+            'recipient' => $patient['invite_email'],
         ];
     }
 
@@ -479,6 +531,25 @@ class PatientInviteService
         $postmaster = $fileroot . '/library/classes/postmaster.php';
         if ($fileroot !== '' && is_readable($postmaster)) {
             require_once $postmaster;
+        }
+    }
+
+    /**
+     * Attempt to send pending email_queue rows now (Email_Service may be idle).
+     */
+    private function tryFlushEmailQueue(): void
+    {
+        try {
+            $fileroot = (string) (OEGlobalsBag::getInstance()->get('fileroot') ?? '');
+            $runner = $fileroot . '/library/email_service_run.php';
+            if ($fileroot !== '' && is_readable($runner)) {
+                require_once $runner;
+            }
+            if (function_exists('emailServiceRun')) {
+                emailServiceRun();
+            }
+        } catch (\Throwable $e) {
+            error_log('Telehealth invite email flush failed: ' . $e->getMessage());
         }
     }
 

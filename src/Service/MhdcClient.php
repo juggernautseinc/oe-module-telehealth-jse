@@ -10,6 +10,7 @@
 namespace Juggernaut\Modules\OeTelehealth8x8Jitsi\Service;
 
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\Exception\TelehealthLicenseException;
+use Juggernaut\Modules\OeTelehealth8x8Jitsi\Util\ModuleSettings;
 use OpenEMR\Common\Http\oeHttp;
 use OpenEMR\Common\Logging\SystemLogger;
 use Psr\Log\LoggerInterface;
@@ -31,11 +32,23 @@ class MhdcClient implements MhdcClientInterface
         $this->baseUrl = rtrim($baseUrl ?: ($envBase !== '' ? $envBase : self::DEFAULT_BASE_URL), '/');
         $this->logger = $logger ?? new SystemLogger();
 
-        // Prefer process env; fall back to local config file for docker/dev.
+        // Prefer process env. File api_key only for non-production / local Docker hosts (C4).
         $envKey = trim((string) getenv('OE_TELEHEALTH_MHDC_API_KEY'));
+        $appEnvRaw = getenv('OE_TELEHEALTH_ENV') ?: getenv('APP_ENV') ?: '';
+        $appEnv = strtolower(trim((string) $appEnvRaw));
+        if ($appEnv === '') {
+            // Unset env: treat as production unless request is clearly local dev.
+            $appEnv = $this->isLocalDevHost() ? 'local' : 'production';
+        }
+        $allowFileKey = in_array($appEnv, ['dev', 'development', 'local', 'test', 'testing'], true)
+            || getenv('OE_TELEHEALTH_ALLOW_LOCAL_MHDC_KEY') === '1';
         if ($envKey === '' && !empty($local['api_key'])) {
-            putenv('OE_TELEHEALTH_MHDC_API_KEY=' . $local['api_key']);
-            $_ENV['OE_TELEHEALTH_MHDC_API_KEY'] = $local['api_key'];
+            if ($allowFileKey) {
+                putenv('OE_TELEHEALTH_MHDC_API_KEY=' . $local['api_key']);
+                $_ENV['OE_TELEHEALTH_MHDC_API_KEY'] = $local['api_key'];
+            } else {
+                $this->logger->error('MHDC api_key in mhdc.local.php ignored in production; set OE_TELEHEALTH_MHDC_API_KEY');
+            }
         }
     }
 
@@ -52,6 +65,40 @@ class MhdcClient implements MhdcClientInterface
         return is_array($cfg) ? $cfg : [];
     }
 
+    /**
+     * True for local Docker / workstation hosts (not production clinic domains).
+     */
+    private function isLocalDevHost(): bool
+    {
+        $host = strtolower((string) ($_SERVER['HTTP_HOST'] ?? $_SERVER['SERVER_NAME'] ?? ''));
+        $host = preg_replace('/:\d+$/', '', $host) ?: $host;
+        if ($host === '' || $host === 'localhost' || $host === '::1') {
+            return true;
+        }
+        if (str_ends_with($host, '.localhost') || str_ends_with($host, '.local')) {
+            return true;
+        }
+        if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $long = ip2long($host);
+            // loopback 127.0.0.0/8 and RFC1918 private ranges used by local Docker
+            if ($long !== false) {
+                if (($long & 0xFF000000) === 0x7F000000) {
+                    return true;
+                }
+                if (($long & 0xFF000000) === 0x0A000000) {
+                    return true;
+                }
+                if (($long & 0xFFF00000) === 0xAC100000) {
+                    return true;
+                }
+                if (($long & 0xFFFF0000) === 0xC0A80000) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     public function startCheckout(array $payload): array
     {
         $response = $this->request('POST', '/api/telehealth/v1/license/checkout/start', $payload);
@@ -64,7 +111,24 @@ class MhdcClient implements MhdcClientInterface
     public function getLicenseStatus(string $installUuid): array
     {
         $query = http_build_query(['install_uuid' => $installUuid]);
-        return $this->request('GET', '/api/telehealth/v1/license/status?' . $query);
+        $status = $this->request('GET', '/api/telehealth/v1/license/status?' . $query);
+        // C3: claim per-install key once when license exists and clinic has none stored.
+        $settings = new ModuleSettings();
+        $licStatus = (string) ($status['status'] ?? '');
+        $eligible = in_array($licStatus, ['trialing', 'active', 'checkout_pending'], true);
+        if ($eligible && !$settings->hasMhdcInstallApiKey()) {
+            try {
+                $rotate = !empty($status['has_install_credential']);
+                $claimed = $this->claimInstallCredential($installUuid, $rotate);
+                if (!empty($claimed['install_api_key'])) {
+                    $status['install_api_key_saved'] = true;
+                    $status['has_install_credential'] = true;
+                }
+            } catch (\Throwable $e) {
+                $this->logger->error('MHDC install credential claim skipped', ['error' => $e->getMessage()]);
+            }
+        }
+        return $status;
     }
 
     public function createBillingPortal(string $installUuid, string $returnUrl): array
@@ -89,6 +153,82 @@ class MhdcClient implements MhdcClientInterface
         return $response;
     }
 
+    public function syncSeats(array $payload): array
+    {
+        return $this->request('POST', '/api/telehealth/v1/license/seats', $payload);
+    }
+
+
+    /**
+     * Claim or rotate per-install MHDC API key and store encrypted locally.
+     *
+     * @return array{install_api_key?: string, has_install_credential?: bool, rotated?: bool}
+     */
+    public function claimInstallCredential(string $installUuid, bool $rotate = false): array
+    {
+        $payload = [
+            'install_uuid' => $installUuid,
+            'rotate' => $rotate,
+        ];
+        $response = $this->request('POST', '/api/telehealth/v1/license/credentials/claim', $payload);
+        $key = trim((string) ($response['install_api_key'] ?? ''));
+        if ($key !== '') {
+            (new ModuleSettings())->saveMhdcInstallApiKey($key);
+            // Prefer install key for subsequent process requests.
+            putenv('OE_TELEHEALTH_MHDC_INSTALL_API_KEY=' . $key);
+            $_ENV['OE_TELEHEALTH_MHDC_INSTALL_API_KEY'] = $key;
+        }
+        return $response;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function authHeaders(?string $installUuid = null): array
+    {
+        $headers = [
+            'Accept' => 'application/json',
+            'Content-Type' => 'application/json',
+        ];
+        $settings = new ModuleSettings();
+        $installKey = trim((string) getenv('OE_TELEHEALTH_MHDC_INSTALL_API_KEY'));
+        if ($installKey === '') {
+            $installKey = $settings->getMhdcInstallApiKey();
+        }
+        $uuid = trim((string) $installUuid);
+        if ($uuid === '') {
+            $uuid = trim((string) getenv('OE_TELEHEALTH_INSTALL_UUID'));
+        }
+        if ($installKey !== '' && $uuid !== '') {
+            $headers['X-Telehealth-Install-Uuid'] = $uuid;
+            $headers['X-Telehealth-Install-Key'] = $installKey;
+            return $headers;
+        }
+        // Legacy shared key (transition).
+        $apiKey = trim((string) getenv('OE_TELEHEALTH_MHDC_API_KEY'));
+        if ($apiKey !== '') {
+            $headers['X-Telehealth-Api-Key'] = $apiKey;
+        }
+        return $headers;
+    }
+
+    private function extractInstallUuidFromRequest(?array $body, string $path): ?string
+    {
+        if (is_array($body) && !empty($body['install_uuid'])) {
+            return trim((string) $body['install_uuid']);
+        }
+        if (str_contains($path, 'install_uuid=')) {
+            $q = parse_url($path, PHP_URL_QUERY);
+            if (is_string($q)) {
+                parse_str($q, $params);
+                if (!empty($params['install_uuid'])) {
+                    return trim((string) $params['install_uuid']);
+                }
+            }
+        }
+        return null;
+    }
+
     /**
      * @param array<string, mixed>|null $body
      * @return array<string, mixed>
@@ -100,14 +240,8 @@ class MhdcClient implements MhdcClientInterface
         try {
             // Prefer oeHttp when available; fall back to file_get_contents stream.
             if (class_exists(oeHttp::class)) {
-                $headers = [
-                    'Accept' => 'application/json',
-                    'Content-Type' => 'application/json',
-                ];
-                $apiKey = trim((string) getenv('OE_TELEHEALTH_MHDC_API_KEY'));
-                if ($apiKey !== '') {
-                    $headers['X-Telehealth-Api-Key'] = $apiKey;
-                }
+                $uuid = $this->extractInstallUuidFromRequest($body, $path);
+                $headers = $this->authHeaders($uuid);
                 $client = oeHttp::usingHeaders($headers);
                 if (strtoupper($method) === 'GET') {
                     $httpResponse = $client->get($url);
@@ -143,17 +277,11 @@ class MhdcClient implements MhdcClientInterface
      */
     private function streamRequest(string $method, string $url, ?array $body = null): array
     {
-        $apiKey = trim((string) getenv('OE_TELEHEALTH_MHDC_API_KEY'));
-        if ($apiKey === '' && isset($GLOBALS['OE_TELEHEALTH_MHDC_API_KEY'])) {
-            $apiKey = trim((string) $GLOBALS['OE_TELEHEALTH_MHDC_API_KEY']);
-        }
-
-        $headerLines = [
-            'Accept: application/json',
-            'Content-Type: application/json',
-        ];
-        if ($apiKey !== '') {
-            $headerLines[] = 'X-Telehealth-Api-Key: ' . $apiKey;
+        $uuid = $this->extractInstallUuidFromRequest($body, $url);
+        $headers = $this->authHeaders($uuid);
+        $headerLines = [];
+        foreach ($headers as $k => $v) {
+            $headerLines[] = $k . ': ' . $v;
         }
 
         $opts = [

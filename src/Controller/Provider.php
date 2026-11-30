@@ -39,21 +39,21 @@ class Provider
             // First check if a record exists for this room
             $existingRecord = $this->getPatientPresenceStatus($roomId);
 
-            if ($existingRecord) {
-                // Update the existing record
-                $sql = "UPDATE module_oe_telehealth_patient_presence SET
-                        patient_name = ?,
-                        is_present = ?,
-                        last_updated = NOW()
-                        WHERE room_id = ?";
-                $params = [$patientName, $isPresent ? 1 : 0, $roomId];
-            } else {
-                // Create a new record
-                $sql = "INSERT INTO module_oe_telehealth_patient_presence
-                        (room_id, patient_name, is_present, created_at, last_updated)
-                        VALUES (?, ?, ?, NOW(), NOW())";
-                $params = [$roomId, $patientName, $isPresent ? 1 : 0];
+            // Webhooks and presence probes must not create orphan rooms (H5).
+            // Room rows are created by invite/launch paths only.
+            if (!$existingRecord) {
+                $this->logger->debug('Ignoring presence update for unknown room', [
+                    'room_prefix' => substr($roomId, 0, 8),
+                ]);
+                return false;
             }
+
+            $sql = "UPDATE module_oe_telehealth_patient_presence SET
+                    patient_name = ?,
+                    is_present = ?,
+                    last_updated = NOW()
+                    WHERE room_id = ?";
+            $params = [$patientName, $isPresent ? 1 : 0, $roomId];
 
             QueryUtils::sqlStatementThrowException($sql, $params);
 

@@ -10,17 +10,19 @@
 
 namespace Juggernaut\Modules\OeTelehealth8x8Jitsi;
 
+use Juggernaut\Modules\OeTelehealth8x8Jitsi\Service\ProviderAccessService;
+use Juggernaut\Modules\OeTelehealth8x8Jitsi\Util\ModulePaths;
 use OpenEMR\Events\PatientDemographics\RenderEvent;
 use OpenEMR\Events\Core\ScriptFilterEvent;
 use OpenEMR\Menu\MenuEvent;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\Core\OEGlobalsBag;
+
 class Bootstrap
 {
     private $session;
     private $globals;
-
     private $eventDispatcher;
 
     public function __construct(EventDispatcher $dispatcher)
@@ -35,40 +37,40 @@ class Bootstrap
         $this->eventDispatcher->addListener(RenderEvent::EVENT_RENDER_POST_PAGELOAD, [$this, 'renderTelehealthButton']);
         $this->eventDispatcher->addListener(MenuEvent::MENU_UPDATE, [$this, 'addTelehealthSettingsMenuItem']);
         $this->eventDispatcher->addListener(MenuEvent::MENU_UPDATE, [$this, 'addTelehealthRecordingsMenuItem']);
-        // Flow Board (patient_tracker.php) uses Header::setupHeader -> ScriptFilterEvent.
+        $this->eventDispatcher->addListener(MenuEvent::MENU_UPDATE, [$this, 'addTelehealthTranscriptsMenuItem']);
         $this->eventDispatcher->addListener(ScriptFilterEvent::EVENT_NAME, [$this, 'addFlowBoardScripts']);
     }
 
+    private function modulePublicPath(): string
+    {
+        $webroot = (string) ($this->globals->get('webroot') ?? ($GLOBALS['webroot'] ?? ''));
+        return ModulePaths::modulePublicWebPath($webroot);
+    }
 
     public function renderTelehealthButton(RenderEvent $event): void
     {
-        // Bootstrap only loads when the module is enabled, so no separate enable gate here.
+        $providerAccess = new ProviderAccessService();
+        if (!$providerAccess->canStartMeeting()) {
+            return;
+        }
+
         $pid = $this->session->get('pid') ?? "''";
-        // Determine the protocol (http or https)
         $protocol = isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? 'https://' : 'http://';
-
-        // Get the host name (domain)
-        $host = $_SERVER['HTTP_HOST'];
-
-        // Construct the full domain with the protocol
+        $host = (string) ($_SERVER['HTTP_HOST'] ?? '');
         $full_domain = $protocol . $host;
-
-        // Check if we're on the patient tracker page and load our script if needed
         $this->registerPatientTrackerScript();
 
-        // Presence/invite status for Direct Telehealth button on patient chart
-        $moduleDir = $GLOBALS['webroot'] . '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi';
-        echo '<script src="' . attr($moduleDir . '/public/js/patient_presence_tracker.js') . '"></script>';
-
+        $modulePublic = $this->modulePublicPath();
+        echo '<script src="' . attr($modulePublic . '/js/patient_presence_tracker.js') . '"></script>';
         ?>
         <script>
             let tnavbar = document.querySelector('#myNavbar');
             if (!tnavbar) {
                 console.error('Telehealth button could not find #myNavbar');
             }
-            let domain = '<?php echo $full_domain; ?>';
-            let webroot = '<?php echo $GLOBALS['webroot']; ?>';
-            let tbuttonTitle = '<?php echo xlt('Direct Telehealth') ?>';
+            let domain = <?php echo json_encode($full_domain); ?>;
+            let telehealthModulePublic = <?php echo json_encode($modulePublic); ?>;
+            let tbuttonTitle = <?php echo json_encode(xl('Direct Telehealth')); ?>;
             let tele = document.createElement("div");
             let patientPid = <?php echo json_encode((string) $pid); ?>;
 
@@ -87,66 +89,54 @@ class Bootstrap
 
             function telehealth() {
                 top.restoreSession();
-                window.open(
-                    domain + webroot + '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/public/index.php?patient_id=' + <?php echo $pid; ?>
-                );
+                const readyUrl = domain + telehealthModulePublic + '/api/session_ready.php?pid=' + encodeURIComponent(patientPid);
+                fetch(readyUrl, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+                    .then(function (r) { return r.json().then(function (d) { return { okHttp: r.ok, d: d }; }); })
+                    .then(function (res) {
+                        if (!res.okHttp || !res.d || !res.d.ok) {
+                            window.alert((res.d && res.d.message) ? res.d.message : 'Cannot start telehealth session yet. Patient must be arrived and have an active encounter.');
+                            return;
+                        }
+                        window.open(domain + telehealthModulePublic + '/index.php?patient_id=' + encodeURIComponent(patientPid));
+                    })
+                    .catch(function (err) {
+                        console.error(err);
+                        window.alert('Unable to verify telehealth start conditions.');
+                    });
                 return false;
             }
-
         </script>
         <?php
     }
 
-    /**
-     * Register JavaScript files for specific pages
-     * @return void
-     */
     private function registerPatientTrackerScript(): void
     {
-        // More reliable way to detect patient tracker page - check script name directly
         $script_name = $_SERVER['SCRIPT_NAME'] ?? '';
         $is_patient_tracker = (stripos($script_name, 'patient_tracker.php') !== false);
-
-        // Alternative check for REQUEST_URI
         if (!$is_patient_tracker && isset($_SERVER['REQUEST_URI'])) {
             $is_patient_tracker = (stripos($_SERVER['REQUEST_URI'], 'patient_tracker.php') !== false);
         }
 
-        // Check if this is the dashboard page (where we want to show patient presence)
         $is_main_page = false;
         if (isset($_SERVER['REQUEST_URI'])) {
-            // Main dashboard locations
-            $dashboard_paths = ['/interface/main/main.php', '/interface/main/tabs/main.php'];
-            foreach ($dashboard_paths as $path) {
+            foreach (['/interface/main/main.php', '/interface/main/tabs/main.php'] as $path) {
                 if (stripos($_SERVER['REQUEST_URI'], $path) !== false) {
                     $is_main_page = true;
                     break;
                 }
             }
         }
-        
-        // Register our patient presence tracker script if we're on the main dashboard
-        if ($is_main_page) {
-            $moduleDir = $GLOBALS['webroot'] . '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi';
-            echo '<script src="' . $moduleDir . '/public/js/patient_presence_tracker.js"></script>';
-        }
 
-        // Original patient tracker script registration code
+        $modulePublic = $this->modulePublicPath();
+        if ($is_main_page) {
+            echo '<script src="' . attr($this->versionedPublicJs('patient_presence_tracker.js')) . '"></script>';
+        }
         if ($is_patient_tracker) {
-            $moduleDir = $GLOBALS['webroot'] . '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi';
-            echo '<script src="' . $moduleDir . '/public/js/flowboard_invite_helpers.js"></script>';
-            echo '<script src="' . $moduleDir . '/public/js/patient_tracker_button.js"></script>';
+            echo '<script src="' . attr($this->versionedPublicJs('flowboard_invite_helpers.js')) . '"></script>';
+            echo '<script src="' . attr($this->versionedPublicJs('patient_tracker_button.js')) . '"></script>';
         }
     }
 
-    /**
-     * @param string $string
-     * @return bool
-     */
-
-    /**
-     * Inject Flow Board camera invite scripts on patient_tracker.php.
-     */
     public function addFlowBoardScripts(ScriptFilterEvent $event): void
     {
         $pageName = method_exists($event, 'getPageName') ? (string) $event->getPageName() : '';
@@ -164,123 +154,90 @@ class Bootstrap
             return;
         }
 
-        // Build URL path the browser can load. Some Docker layouts set webroot to
-        // "/openemr" while the vhost document root is already the openemr folder
-        // (URLs are /interface/... not /openemr/interface/...).
-        $webroot = (string) ($this->globals->get('webroot') ?? ($GLOBALS['webroot'] ?? ''));
-        $webroot = rtrim($webroot, '/');
-        $relative = '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/public/js';
-        $candidates = [];
-        if ($webroot !== '') {
-            $candidates[] = $webroot . $relative;
-        }
-        $candidates[] = $relative;
-
-        $base = $relative;
-        foreach ($candidates as $candidateBase) {
-            // Prefer a path that exists on disk after webroot stripping logic.
-            $fsProbe = $candidateBase;
-            if ($webroot !== '' && str_starts_with($fsProbe, $webroot . '/')) {
-                $fsProbe = substr($fsProbe, strlen($webroot));
-            }
-            $abs = rtrim((string) ($GLOBALS['fileroot'] ?? ''), '/') . $fsProbe . '/patient_tracker_button.js';
-            if (is_readable($abs)) {
-                $base = $candidateBase;
-                // If webroot-prefixed path is not how the site is browsed, keep relative.
-                // Detect via SCRIPT_NAME not containing webroot.
-                $scriptName = (string) ($_SERVER['SCRIPT_NAME'] ?? '');
-                if ($webroot !== '' && $scriptName !== '' && !str_starts_with($scriptName, $webroot . '/') && !str_starts_with($scriptName, $webroot)) {
-                    $base = $relative;
-                }
-                break;
-            }
+        $providerAccess = new ProviderAccessService();
+        if (!$providerAccess->canStartMeeting()) {
+            return;
         }
 
         $scripts = $event->getScripts();
-        $scripts[] = $base . '/flowboard_invite_helpers.js';
-        $scripts[] = $base . '/patient_tracker_button.js';
+        $scripts[] = $this->versionedPublicJs('flowboard_invite_helpers.js');
+        $scripts[] = $this->versionedPublicJs('patient_tracker_button.js');
         $event->setScripts($scripts);
     }
 
-    private function isModuleEnabled(string $string)
+    /**
+     * Public JS URL with mtime cache-buster so Flow Board never keeps a gated click handler.
+     */
+    private function versionedPublicJs(string $file): string
     {
-        return (bool) $this->eventDispatcher->hasListeners($string);
+        $web = $this->modulePublicPath() . '/js/' . ltrim($file, '/');
+        $fs = dirname(__DIR__) . '/public/js/' . ltrim($file, '/');
+        $ver = is_file($fs) ? (string) filemtime($fs) : (string) time();
+        return $web . '?v=' . rawurlencode($ver);
     }
 
-    /**
-     * Inject Telehealth Settings under Modules menu.
-     */
     public function addTelehealthSettingsMenuItem(MenuEvent $event): MenuEvent
     {
-        $menu = $event->getMenu();
+        return $this->appendModulesMenuItem(
+            $event,
+            'tele8x8settings',
+            xlt('Telehealth Settings'),
+            $this->modulePublicPath() . '/settings.php',
+            ['admin', 'super']
+        );
+    }
 
-        $menuItem = new \stdClass();
-        $menuItem->requirement = 0;
-        $menuItem->target = 'mod';
-        $menuItem->menu_id = 'tele8x8settings';
-        $menuItem->label = xlt('8x8 Telehealth Settings');
-        $menuItem->url = '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/public/settings.php';
-        $menuItem->children = [];
-        $menuItem->acl_req = ['admin', 'super'];
-        $menuItem->global_req = [];
+    public function addTelehealthRecordingsMenuItem(MenuEvent $event): MenuEvent
+    {
+        return $this->appendModulesMenuItem(
+            $event,
+            'tele8x8recordings',
+            xlt('Telehealth Recordings'),
+            $this->modulePublicPath() . '/recordings.php',
+            ['admin', 'super']
+        );
+    }
 
-        foreach ($menu as $item) {
-            if (($item->menu_id ?? '') !== 'modimg') {
-                continue;
-            }
-
-            if (empty($item->children) || !is_array($item->children)) {
-                $item->children = [];
-            }
-
-            foreach ($item->children as $existingChild) {
-                if (($existingChild->url ?? '') === $menuItem->url) {
-                    $event->setMenu($menu);
-                    return $event;
-                }
-            }
-
-            $item->children[] = $menuItem;
-            break;
-        }
-
-        $event->setMenu($menu);
-        return $event;
+    public function addTelehealthTranscriptsMenuItem(MenuEvent $event): MenuEvent
+    {
+        return $this->appendModulesMenuItem(
+            $event,
+            'teletranscripts',
+            xlt('Telehealth Transcripts'),
+            $this->modulePublicPath() . '/transcripts.php',
+            ['admin', 'super']
+        );
     }
 
     /**
-     * Inject Telehealth Recordings under Modules menu.
+     * @param list<string> $aclReq
      */
-    public function addTelehealthRecordingsMenuItem(MenuEvent $event): MenuEvent
+    private function appendModulesMenuItem(MenuEvent $event, string $menuId, string $label, string $url, array $aclReq): MenuEvent
     {
         $menu = $event->getMenu();
-
         $menuItem = new \stdClass();
         $menuItem->requirement = 0;
         $menuItem->target = 'mod';
-        $menuItem->menu_id = 'tele8x8recordings';
-        $menuItem->label = xlt('8x8 Telehealth Recordings');
-        $menuItem->url = '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/public/recordings.php';
+        $menuItem->menu_id = $menuId;
+        $menuItem->label = $label;
+        $menuItem->url = $url;
         $menuItem->children = [];
-        $menuItem->acl_req = ['patients', 'docs'];
+        $menuItem->acl_req = $aclReq;
         $menuItem->global_req = [];
 
         foreach ($menu as $item) {
             if (($item->menu_id ?? '') !== 'modimg') {
                 continue;
             }
-
             if (empty($item->children) || !is_array($item->children)) {
                 $item->children = [];
             }
-
             foreach ($item->children as $existingChild) {
                 if (($existingChild->url ?? '') === $menuItem->url) {
                     $event->setMenu($menu);
                     return $event;
                 }
             }
-
             $item->children[] = $menuItem;
             break;
         }

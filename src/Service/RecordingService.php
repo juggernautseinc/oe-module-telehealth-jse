@@ -9,8 +9,9 @@
 namespace Juggernaut\Modules\OeTelehealth8x8Jitsi\Service;
 
 use Document;
-use GuzzleHttp\Client;
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\Exception\TelehealthRecordingException;
+use Juggernaut\Modules\OeTelehealth8x8Jitsi\Security\SafeOutboundDownloader;
+use Juggernaut\Modules\OeTelehealth8x8Jitsi\Security\StoragePathGuard;
 use Juggernaut\Modules\OeTelehealth8x8Jitsi\Util\ModuleSettings;
 use OpenEMR\Common\Database\QueryUtils;
 use OpenEMR\Common\Logging\SystemLogger;
@@ -18,18 +19,16 @@ use OpenEMR\Core\OEGlobalsBag;
 
 class RecordingService
 {
+    private const MAX_DOWNLOAD_BYTES = 2147483648; // 2 GiB
+
     private SystemLogger $logger;
     private ModuleSettings $settings;
-    private Client $http;
+    private SafeOutboundDownloader $downloader;
 
-    public function __construct(?ModuleSettings $settings = null, ?Client $http = null, ?SystemLogger $logger = null)
+    public function __construct(?ModuleSettings $settings = null, ?SafeOutboundDownloader $downloader = null, ?SystemLogger $logger = null)
     {
         $this->settings = $settings ?? new ModuleSettings();
-        $this->http = $http ?? new Client([
-            'timeout' => 120,
-            'http_errors' => false,
-            'allow_redirects' => true,
-        ]);
+        $this->downloader = $downloader ?? new SafeOutboundDownloader();
         $this->logger = $logger ?? new SystemLogger();
     }
 
@@ -152,10 +151,17 @@ class RecordingService
     public function resolveLocalPath(array $recording): ?string
     {
         $path = trim((string) ($recording['local_path'] ?? ''));
-        if ($path === '' || !is_readable($path)) {
+        $fileName = trim((string) ($recording['file_name'] ?? ''));
+        $candidate = $path !== '' ? $path : $fileName;
+        if ($candidate === '') {
             return null;
         }
-        return $path;
+        return StoragePathGuard::resolveContainedPath($this->getRecordingStorageDir(), $candidate);
+    }
+
+    public function getStorageDirectory(): string
+    {
+        return $this->getRecordingStorageDir();
     }
 
     /**
@@ -274,18 +280,9 @@ class RecordingService
      */
     private function downloadRecordingFile(string $url, string $nameHint): array
     {
-        $response = $this->http->get($url);
-        $status = $response->getStatusCode();
-        if ($status < 200 || $status >= 300) {
-            throw new TelehealthRecordingException('Failed to download recording. HTTP status ' . $status);
-        }
-
-        $bytes = (string) $response->getBody();
-        if ($bytes === '') {
-            throw new TelehealthRecordingException('Downloaded recording was empty.');
-        }
-
-        $contentType = $response->getHeaderLine('Content-Type');
+        $downloaded = $this->downloader->download($url, self::MAX_DOWNLOAD_BYTES);
+        $bytes = $downloaded['bytes'];
+        $contentType = $downloaded['content_type'];
         $mime = $contentType !== '' ? strtok($contentType, ';') : 'video/mp4';
         $mime = $mime ?: 'video/mp4';
 

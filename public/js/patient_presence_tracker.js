@@ -14,12 +14,12 @@ const PatientTracker = (function () {
         const scripts = document.getElementsByTagName('script');
         for (let i = 0; i < scripts.length; i++) {
             const src = scripts[i].src || '';
-            const idx = src.indexOf('/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/');
+            const idx = src.indexOf('/interface/modules/custom_modules/oe-module-telehealth-jse/');
             if (idx >= 0) {
-                return src.substring(0, idx + '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi'.length);
+                return src.substring(0, idx + '/interface/modules/custom_modules/oe-module-telehealth-jse'.length);
             }
         }
-        return (top.webroot_url || '') + '/interface/modules/custom_modules/oe-telehealth-8x8-jitsi';
+        return (top.webroot_url || '') + '/interface/modules/custom_modules/oe-module-telehealth-jse';
     })();
 
     const checkPatientPresence = function () {
@@ -34,7 +34,12 @@ const PatientTracker = (function () {
         }
 
         const pid = telehealthButton.getAttribute('data-pid') || '';
-        const url = moduleBase + '/public/api/invite.php?pid=' + encodeURIComponent(pid || '0');
+        const params = new URLSearchParams({
+            pid: pid || '0',
+            // Background presence poll must not reset OpenEMR idle timeout.
+            skip_timeout_reset: '1',
+        });
+        const url = moduleBase + '/public/api/invite.php?' + params.toString();
 
         fetch(url, {
             method: 'GET',

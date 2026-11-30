@@ -7,6 +7,7 @@ fail=0
 echo "== PHP unit tests =="
 php tests/unit/PatientInviteLogicTest.php || fail=1
 php tests/unit/InviteApiContractTest.php || fail=1
+php tests/unit/SecurityHardeningTest.php || fail=1
 
 echo "== JS unit tests =="
 node tests/js/flowboard_invite_helpers.test.js || fail=1

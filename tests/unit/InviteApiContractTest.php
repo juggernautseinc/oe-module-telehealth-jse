@@ -68,7 +68,7 @@ final class InviteApiContractTest
             'pid' => 1,
             'queued_now' => true,
             'invite' => ['invited' => true, 'queued' => true, 'sent' => false],
-            'join_url' => 'http://localhost/openemr/interface/modules/custom_modules/oe-telehealth-8x8-jitsi/public/patient.php?q=abc',
+            'join_url' => 'http://localhost/openemr/interface/modules/custom_modules/oe-module-telehealth-jse/public/patient.php?q=abc',
             'patient_waiting' => false,
             'message' => 'Telehealth invite placed in the email queue.',
         ];

@@ -194,6 +194,9 @@ class LicenseService
             $moduleVersion = trim("$v_major.$v_minor.$v_patch" . (string) $v_tag, '.');
         }
 
+        $providerAccess = new ProviderAccessService();
+        $seatQuantity = $providerAccess->getBillingSeatQuantity();
+
         $response = $this->client->startCheckout([
             'install_uuid' => $installUuid,
             'billing_email' => $billingEmail,
@@ -202,6 +205,7 @@ class LicenseService
             'cancel_url' => $cancelUrl,
             'module_version' => $moduleVersion,
             'site_hostname' => $_SERVER['HTTP_HOST'] ?? '',
+            'seat_quantity' => $seatQuantity,
         ]);
 
         $sessionId = (string) ($response['checkout_session_id'] ?? '');
@@ -251,6 +255,13 @@ class LicenseService
 
         $this->settings->saveLicenseStatus($status, $extra);
 
+        // Keep Stripe seat quantity aligned with admin-enabled providers (next invoice).
+        try {
+            $this->syncProviderSeats();
+        } catch (\Throwable $e) {
+            $this->logger->error('Seat sync after license refresh failed', ['error' => $e->getMessage()]);
+        }
+
         $view = $this->getLicenseViewModel();
 
         // Prefer live MHDC countdown when provided.
@@ -282,6 +293,24 @@ class LicenseService
         $installUuid = $this->getInstallUuid();
         $response = $this->client->createBillingPortal($installUuid, $returnUrl);
         return (string) $response['portal_url'];
+    }
+
+    /**
+     * Push current admin-enabled seat count to MHDC for Stripe quantity (no immediate proration).
+     *
+     * @return array{ok?: bool, seat_quantity?: int}
+     */
+    public function syncProviderSeats(): array
+    {
+        $access = new ProviderAccessService();
+        $ids = $access->getEnabledProviderIds();
+        $quantity = max(1, count($ids));
+
+        return $this->client->syncSeats([
+            'install_uuid' => $this->getInstallUuid(),
+            'seat_quantity' => $quantity,
+            'provider_user_ids' => $ids,
+        ]);
     }
 
     /**

@@ -25,10 +25,10 @@ use Juggernaut\Modules\OeTelehealth8x8Jitsi\Util\ModuleSettings;
 class JavaWebToken
 {
     private const USER_AVATAR_URL = '';
-    private const LIVESTREAMING_IS_ENABLED = true;
+    private const LIVESTREAMING_IS_ENABLED = false;
     private const OUTBOUND_IS_ENABLED = false;
-    private const TRANSCRIPTION_IS_ENABLED = false;
-    private const EXP_DELAY_SEC = 7200;
+    private const EXP_DELAY_SEC_PROVIDER = 5400;
+    private const EXP_DELAY_SEC_PATIENT = 3600;
     private const NBF_DELAY_SEC = 0;
 
     private string $mode;
@@ -36,6 +36,7 @@ class JavaWebToken
     private string $apiKey = '';
     private string $appId = '';
     private bool $recordingEnabled;
+    private bool $transcriptionEnabled;
     private ?MhdcClientInterface $mhdcClient;
     private LicenseService $licenseService;
 
@@ -51,6 +52,7 @@ class JavaWebToken
         $this->mhdcClient = $mhdcClient;
         $this->licenseService = $licenseService ?? new LicenseService($settings, $mhdcClient);
         $this->recordingEnabled = $settings->isRecordingEnabled();
+        $this->transcriptionEnabled = $settings->isTranscriptionEnabled();
         $this->mode = $settings->getCredentialMode();
 
         if ($this->mode === 'local') {
@@ -159,6 +161,7 @@ class JavaWebToken
         }
 
         $userId = substr(hash('sha256', $email . '|' . $room), 0, 24);
+        $exp = $isModerator ? self::EXP_DELAY_SEC_PROVIDER : self::EXP_DELAY_SEC_PATIENT;
 
         return $this->createJaasToken(
             $this->apiKey,
@@ -172,8 +175,8 @@ class JavaWebToken
             self::LIVESTREAMING_IS_ENABLED,
             $this->recordingEnabled,
             self::OUTBOUND_IS_ENABLED,
-            self::TRANSCRIPTION_IS_ENABLED,
-            self::EXP_DELAY_SEC,
+            $this->transcriptionEnabled,
+            $exp,
             self::NBF_DELAY_SEC,
             $this->privateKey
         );
@@ -199,9 +202,10 @@ class JavaWebToken
                 'features' => [
                     'recording' => $this->recordingEnabled,
                     'livestreaming' => self::LIVESTREAMING_IS_ENABLED,
-                    'transcription' => self::TRANSCRIPTION_IS_ENABLED,
+                    'transcription' => $this->transcriptionEnabled,
                     'outbound' => self::OUTBOUND_IS_ENABLED,
                 ],
+                'expires_in' => $isModerator ? self::EXP_DELAY_SEC_PROVIDER : self::EXP_DELAY_SEC_PATIENT,
             ]);
         } catch (TelehealthLicenseException $e) {
             throw new TelehealthConfigurationException(

@@ -155,10 +155,10 @@ class ModuleSettings
                 $decrypted = $this->crypto->decryptFromDatabase($raw);
                 return is_string($decrypted) ? trim($decrypted) : '';
             } catch (\Throwable $decryptError) {
-                $this->logger->error('Error decrypting webhook secret; using raw value fallback', [
+                $this->logger->error('Error decrypting webhook secret; refusing raw fallback', [
                     'error' => $decryptError->getMessage(),
                 ]);
-                return trim($raw);
+                return '';
             }
         } catch (\Exception $e) {
             $this->logger->error('Error retrieving webhook secret', [
@@ -217,6 +217,51 @@ class ModuleSettings
             return true;
         } catch (\Exception $e) {
             $this->logger->error('Error saving recording_enabled setting', [
+                'error' => $e->getMessage(),
+            ]);
+            return false;
+        }
+    }
+
+    public function isTranscriptionEnabled(): bool
+    {
+        try {
+            $result = QueryUtils::querySingleRow(
+                'SELECT transcription_enabled FROM module_oe_telehealth_8x8_jitsi ORDER BY id ASC LIMIT 1'
+            );
+            if (!is_array($result)) {
+                return false;
+            }
+            return (int) ($result['transcription_enabled'] ?? 0) === 1;
+        } catch (\Exception $e) {
+            $this->logger->error('Error retrieving transcription_enabled setting', [
+                'error' => $e->getMessage(),
+            ]);
+            return false;
+        }
+    }
+
+    public function saveTranscriptionEnabled(bool $enabled): bool
+    {
+        try {
+            $current = $this->getRawSettingsRow();
+            $rowId = isset($current['id']) ? (int) $current['id'] : 0;
+            $value = $enabled ? 1 : 0;
+
+            if ($rowId > 0) {
+                QueryUtils::sqlStatementThrowException(
+                    'UPDATE module_oe_telehealth_8x8_jitsi SET transcription_enabled = ? WHERE id = ?',
+                    [$value, $rowId]
+                );
+            } else {
+                QueryUtils::sqlStatementThrowException(
+                    'INSERT INTO module_oe_telehealth_8x8_jitsi (transcription_enabled) VALUES (?)',
+                    [$value]
+                );
+            }
+            return true;
+        } catch (\Exception $e) {
+            $this->logger->error('Error saving transcription_enabled setting', [
                 'error' => $e->getMessage(),
             ]);
             return false;
@@ -370,6 +415,72 @@ class ModuleSettings
         }
     }
 
+
+    /**
+     * Per-install MHDC API key (C3). Prefer env OE_TELEHEALTH_MHDC_INSTALL_API_KEY.
+     */
+    public function getMhdcInstallApiKey(): string
+    {
+        $envValue = trim((string) getenv('OE_TELEHEALTH_MHDC_INSTALL_API_KEY'));
+        if ($envValue !== '') {
+            return $envValue;
+        }
+        $this->ensureMhdcInstallApiKeyColumn();
+        return $this->decryptSettingValue('mhdc_install_api_key');
+    }
+
+    public function hasMhdcInstallApiKey(): bool
+    {
+        return $this->getMhdcInstallApiKey() !== '';
+    }
+
+    public function saveMhdcInstallApiKey(string $secret): bool
+    {
+        $secret = trim($secret);
+        if ($secret === '') {
+            return false;
+        }
+        try {
+            $this->ensureMhdcInstallApiKeyColumn();
+            $encrypted = $this->crypto->encryptForDatabase($secret);
+            $current = $this->getRawSettingsRow();
+            $rowId = isset($current['id']) ? (int) $current['id'] : 0;
+            if ($rowId > 0) {
+                QueryUtils::sqlStatementThrowException(
+                    'UPDATE module_oe_telehealth_8x8_jitsi SET mhdc_install_api_key = ? WHERE id = ?',
+                    [$encrypted, $rowId]
+                );
+            } else {
+                QueryUtils::sqlStatementThrowException(
+                    'INSERT INTO module_oe_telehealth_8x8_jitsi (mhdc_install_api_key, license_status) VALUES (?, ?)',
+                    [$encrypted, 'unconfigured']
+                );
+            }
+            return true;
+        } catch (\Exception $e) {
+            $this->logger->error('Error saving MHDC install API key', ['error' => $e->getMessage()]);
+            return false;
+        }
+    }
+
+    private bool $mhdcInstallKeyColumnEnsured = false;
+
+    private function ensureMhdcInstallApiKeyColumn(): void
+    {
+        if ($this->mhdcInstallKeyColumnEnsured) {
+            return;
+        }
+        $this->mhdcInstallKeyColumnEnsured = true;
+        try {
+            QueryUtils::sqlStatementThrowException(
+                'ALTER TABLE module_oe_telehealth_8x8_jitsi ADD COLUMN mhdc_install_api_key TEXT NULL',
+                []
+            );
+        } catch (\Throwable $e) {
+            // column exists
+        }
+    }
+
     public function getCredentialMode(): string
     {
         $row = $this->getLicenseRow();
@@ -384,6 +495,7 @@ class ModuleSettings
             'jaas_app_id',
             'jaas_private_key',
             'webhook_secret',
+            'mhdc_install_api_key',
         ];
         if (!in_array($columnName, $allowedColumns, true)) {
             return '';
@@ -401,12 +513,11 @@ class ModuleSettings
                 $decrypted = $this->crypto->decryptFromDatabase($raw);
                 return is_string($decrypted) ? trim($decrypted) : '';
             } catch (\Throwable $decryptError) {
-                // Support legacy plaintext values written before encryption was enabled.
-                $this->logger->error('Error decrypting telehealth module setting; using raw value fallback', [
+                $this->logger->error('Error decrypting telehealth module setting; refusing raw fallback', [
                     'column' => $columnName,
                     'error' => $decryptError->getMessage(),
                 ]);
-                return trim($raw);
+                return '';
             }
         } catch (\Exception $e) {
             $this->logger->error('Error retrieving telehealth module setting', [
