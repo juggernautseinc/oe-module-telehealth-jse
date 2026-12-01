@@ -1,38 +1,52 @@
 {
     "name": "juggernaut/oe-module-telehealth-jse",
-    "description": "OpenEMR Custom Module 8x8 Project",
+    "description": "OpenEMR 8x8 Jitsi telehealth module with MHDC Stripe paywall, hosted JaaS JWT minting, and patient invites",
     "type": "openemr-module",
-    "license": "GPL-3.0",
+    "license": "GPL-3.0-or-later",
     "authors": [
-	{
-	    "name": "Sherwin Gaddis",
-	    "email": "sherwingaddis@gmail.com",
-	    "role": "Developer"
-	}
+        {
+            "name": "Sherwin Gaddis",
+            "email": "sherwingaddis@gmail.com",
+            "role": "Developer"
+        }
     ],
-    "keywords": ["openemr", "openemr-module"],
+    "keywords": [
+        "openemr",
+        "openemr-module",
+        "telehealth",
+        "jitsi",
+        "8x8",
+        "jaas"
+    ],
+    "homepage": "https://github.com/juggernautseinc/oe-module-telehealth-jse",
+    "support": {
+        "issues": "https://github.com/juggernautseinc/oe-module-telehealth-jse/issues",
+        "source": "https://github.com/juggernautseinc/oe-module-telehealth-jse"
+    },
     "minimum-stability": "stable",
     "autoload": {
-	"psr-4": {"Juggernaut\\Modules\\OeTelehealth8x8Jitsi\\": "src/"}
+        "psr-4": {
+            "Juggernaut\\Modules\\OeTelehealth8x8Jitsi\\": "src/"
+        }
     },
     "require": {
-	"openemr/oe-module-installer-plugin": "^0.1.0",
-	"php": ">= 7.4",
-	"symfony/event-dispatcher": "^4.4.0",
-	"nyholm/psr7": "^1.4",
-	"web-token/jwt-key-mgmt": "^2.2",
-	"web-token/jwt-signature": "^2.2",
-	"web-token/jwt-signature-algorithm-rsa": "^2.2",
-	"firebase/php-jwt": "^5.2",
-	"web-token/jwt-core": "^2.2",
-	"web-token/jwt-signature-algorithm-hmac": "*"
+        "php": ">=7.4",
+        "openemr/oe-module-installer-plugin": "^0.1.0",
+        "symfony/event-dispatcher": "^4.4.0",
+        "nyholm/psr7": "^1.4",
+        "web-token/jwt-key-mgmt": "^2.2",
+        "web-token/jwt-signature": "^2.2",
+        "web-token/jwt-signature-algorithm-rsa": "^2.2",
+        "firebase/php-jwt": "^5.2",
+        "web-token/jwt-core": "^2.2",
+        "web-token/jwt-signature-algorithm-hmac": "*"
     },
     "conflict": {
-	"openemr/openemr": "<7.0.0"
+        "openemr/openemr": "<7.0.0"
     },
     "config": {
-	"allow-plugins": {
-	    "openemr/oe-module-installer-plugin": true
-	}
+        "allow-plugins": {
+            "openemr/oe-module-installer-plugin": true
+        }
     }
 }
