@@ -1,17 +1,21 @@
 <?php
 /**
  * Example MHDC local config. Copy to mhdc.local.php for local/dev only.
- * Never commit real API keys.
+ * Never commit real API keys (mhdc.local.php is gitignored).
  *
- * Production:
+ * The api_key value MUST match MHDC server config TELEHEALTH_API_KEY
+ * (app.myhealthdataconnect.com → config/.env) or calls return HTTP 401.
+ *
+ * Production clinic hosts (preferred):
  *   export OE_TELEHEALTH_ENV=production
  *   export OE_TELEHEALTH_MHDC_BASE_URL=https://app.myhealthdataconnect.com
- *   export OE_TELEHEALTH_MHDC_API_KEY=...
+ *   export OE_TELEHEALTH_MHDC_API_KEY=...   # same as MHDC TELEHEALTH_API_KEY
  *   export OE_TELEHEALTH_PUBLIC_BASE_URL=https://clinic.example.com
  *
- * api_key in this file is IGNORED unless OE_TELEHEALTH_ENV is dev/local/test.
+ * api_key in this file is IGNORED unless OE_TELEHEALTH_ENV is dev/local/test
+ * or the request host is clearly local (see MhdcClient).
  */
 return [
     'base_url' => 'https://app.myhealthdataconnect.com',
-    // 'api_key' => 'dev-only-key',
+    // 'api_key' => 'same-as-mhdc-TELEHEALTH_API_KEY',
 ];
