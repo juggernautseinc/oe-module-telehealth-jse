@@ -43,6 +43,18 @@ See `tests/MHDC_PRODUCTION_INTEGRATION_RESULTS.md` — **14/14 PASS**.
 
 No open GitHub issue remained to close; work is tracked as completed via merged PRs + this status file.
 
+## Security / publishing (2026-12-01)
+
+| Check | Status |
+|-------|--------|
+| Packagist package `juggernautsei/oe-module-telehealth-jse` | Listed (**v1.8.1**) |
+| GitHub source | `juggernautseinc/oe-module-telehealth-jse` |
+| Packagist GitHub webhook secret | Rotated to new SAFE token; ping **202** |
+| Ops runbook | `docs/PACKAGIST_TOKEN_ROTATION.md` |
+| Security log entry | `docs/SECURITY_LOG.md` |
+
+No module code change required for the token rotation.
+
 ## Out of scope / remaining product work
 
 - Stripe Checkout for install UUID → `trialing`/`active`
