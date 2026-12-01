@@ -1,5 +1,5 @@
 {
-    "name": "juggernaut/oe-module-telehealth-jse",
+    "name": "juggernautsei/oe-module-telehealth-jse",
     "description": "OpenEMR 8x8 Jitsi telehealth module with MHDC Stripe paywall, hosted JaaS JWT minting, and patient invites",
     "type": "openemr-module",
     "license": "GPL-3.0-or-later",
