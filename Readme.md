@@ -301,7 +301,7 @@ Minimum to go live:
 1. **Install module** under
    `interface/modules/custom_modules/oe-module-telehealth-jse/`.
 2. **Modules → Manage Modules** → Register → Install SQL → Enable.
-3. Confirm module SQL version is **1.5.0** (or run **Upgrade SQL**).
+3. Confirm module SQL is current (e.g. **1.8.1**) or run **Upgrade SQL**.
 4. Configure OpenEMR **SMTP** (required for email patient invites).
 5. Open **8x8 Telehealth Settings** (gear or Modules menu).
 6. Start the **14-day free trial** (Stripe Checkout in a new window).
@@ -388,6 +388,10 @@ appointments. Existing rows are not duplicated.
 
 ## Deployment requirements
 
+**Client-facing install guide (Packagist → production go-live):** see
+[`docs/CLIENT_INSTALL.md`](docs/CLIENT_INSTALL.md). That document is the checklist
+to give clinics after `composer require juggernautsei/oe-module-telehealth-jse`.
+
 ### Clinic OpenEMR host
 
 | Requirement | Notes |
@@ -466,7 +470,7 @@ Related tables:
 
 1. Deploy under `interface/modules/custom_modules/oe-module-telehealth-jse/`.
 2. **Modules → Manage Modules** → Register → Install SQL → Enable.
-3. Confirm `version.php` reports **1.5.0**.
+3. Confirm `version.php` reports current release (e.g. **1.8.1**).
 4. Configure OpenEMR **SMTP** (required for email invites).
 5. Open **8x8 Telehealth Settings**, start the free trial / subscription.
 6. **Refresh status** after Checkout; confirm `trialing`/`active` and meetings unlocked.
