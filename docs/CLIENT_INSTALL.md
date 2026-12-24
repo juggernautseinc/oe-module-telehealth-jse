@@ -2,7 +2,7 @@
 
 **Package:** `juggernautsei/oe-module-telehealth-jse`  
 **Module directory:** `interface/modules/custom_modules/oe-module-telehealth-jse/`  
-**Current release:** 1.8.1  
+**Current release:** 1.8.2  
 **Audience:** Clinic system administrators and technical contacts installing after Packagist / Composer  
 
 This guide covers everything required **after** the module code is on the server so telehealth works in production: database setup, server environment, licensing (Stripe trial), provider seats, SMTP, and go-live checks.
@@ -106,7 +106,7 @@ Your vendor or host may copy a release tarball/zip into the same path and run `c
 ### Version pin (optional)
 
 ```bash
-composer require juggernautsei/oe-module-telehealth-jse:^1.8.1
+composer require juggernautsei/oe-module-telehealth-jse:^1.8.2
 ```
 
 ---
@@ -141,7 +141,7 @@ Server environment variables (`OE_TELEHEALTH_*`) are usually **host-wide** (one 
 
 ### Verify SQL version
 
-In Module Manager, module SQL version should reflect current release (e.g. **1.8.1**). If the UI offers **Upgrade SQL**, run it after every module update from Packagist.
+In Module Manager, module SQL version should reflect current release (e.g. **1.8.2**). If the UI offers **Upgrade SQL**, run it after every module update from Packagist.
 
 ---
 
@@ -413,4 +413,4 @@ Before contacting support, gather:
 
 ---
 
-*Document version: 2026-12-24 — aligns with module 1.8.1 and hosted MHDC production.*
+*Document version: 2026-12-24 — aligns with module 1.8.2 and hosted MHDC production.*
